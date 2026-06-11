@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{% block title %}Mimir — Public{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+  .public-shell { max-width: 1100px; margin: 0 auto; padding: 16px 20px 80px; }
+  .public-topbar {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(15,17,23,0.96); backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 20px;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .public-brand {
+    font-weight: 800; font-size: 18px; letter-spacing: 1px;
+    color: var(--accent); text-decoration: none;
+  }
+  .public-brand .mode {
+    font-size: 10px; font-weight: 600; opacity: 0.7;
+    padding: 2px 6px; background: rgba(255,255,255,0.04);
+    border-radius: 3px; margin-left: 6px; letter-spacing: 0.5px;
+  }
+  .public-nav { display: flex; gap: 14px; flex: 1; }
+  .public-nav a { color: var(--muted); text-decoration: none; font-size: 13px; padding: 4px 8px; border-radius: 4px; }
+  .public-nav a.active, .public-nav a:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .public-stamp { font-size: 11px; color: var(--muted); }
+  .disclaimer {
+    background: linear-gradient(90deg, rgba(224,165,43,0.10), rgba(224,165,43,0.04));
+    border: 1px solid rgba(224,165,43,0.4);
+    border-radius: 8px; padding: 10px 14px; margin: 14px 0 20px;
+    font-size: 12px; color: #e0a52b; line-height: 1.5;
+  }
+  .disclaimer strong { color: #f0c060; }
+  .public-footer {
+    margin-top: 60px; padding: 20px 0; border-top: 1px solid var(--border);
+    font-size: 11px; color: var(--muted); text-align: center; line-height: 1.7;
+  }
+  .public-card {
+    background: rgba(255,255,255,0.02); border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px 16px; margin-bottom: 12px;
+  }
+  .public-grid { display: grid; gap: 12px; }
+  @media (min-width: 720px) { .public-grid-2 { grid-template-columns: 1fr 1fr; } }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+  .pill-proven { background: rgba(120, 230, 140, 0.12); color: #78e68c; border: 1px solid rgba(120,230,140,0.3); }
+  .pill-watch  { background: rgba(224, 165, 43, 0.10); color: #e0a52b; border: 1px solid rgba(224,165,43,0.3); }
+  .pill-bull   { background: rgba(120, 230, 140, 0.10); color: #78e68c; }
+  .pill-bear   { background: rgba(255, 100, 100, 0.10); color: #ff8080; }
+</style>
+</head>
+<body>
+
+<header class="public-topbar">
+  <a href="{{ url_for('public_landing') }}" class="public-brand">◉ MIMIR <span class="mode">PUBLIC</span></a>
+  <nav class="public-nav">
+    <a href="{{ url_for('public_today') }}"   class="{% if request.endpoint == 'public_today' %}active{% endif %}">Today</a>
+    <a href="{{ url_for('public_edge') }}"    class="{% if request.endpoint == 'public_edge' %}active{% endif %}">Edge</a>
+    <a href="{{ url_for('public_swing') }}"   class="{% if request.endpoint == 'public_swing' %}active{% endif %}">Swing</a>
+    <a href="{{ url_for('public_about') }}"   class="{% if request.endpoint == 'public_about' %}active{% endif %}">About</a>
+  </nav>
+  <span class="public-stamp">{{ generated_at or '' }}</span>
+</header>
+
+<main class="public-shell">
+
+  <div class="disclaimer">
+    <strong>⚠ Not financial advice.</strong> This is a personal research tool built by an individual trader.
+    Signals are forward-tracked for honest edge measurement — they are <em>not recommendations</em>.
+    Markets carry risk; you can lose money. Do your own due diligence. No trades are executed here.
+    Paper-trading data only.
+  </div>
+
+  {% block content %}{% endblock %}
+
+  <div class="public-footer">
+    Mimir · 0-1 DTE day-trade + 1-4 week swing research tool · GEX + flow + price action ·
+    <strong>Built by an individual trader. Shared with friends for fun.</strong><br>
+    No subscriptions, no signups, no shilling. Data freshness depends on whether the collector is running upstream.
+  </div>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,363 @@
+{% extends "base.html" %}
+{% block title %}Alert Journal — Mimir{% endblock %}
+{% block content %}
+
+<div class="journal-header">
+  <h1 style="margin:0;">Alert Journal</h1>
+  <div class="muted journal-subtitle">
+    Forward-tracked outcomes for every MEGA/grenade alert · 60-min window
+    via Bullflow <code>peak_return</code> · de-duplicated within 60s
+  </div>
+</div>
+
+{# ===== HERO SCORECARD ===== #}
+{% if recalibrated and recalibrated.n %}
+<div class="hero-scorecard">
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Tracked (finalized)</div>
+    <div class="scorecard-value">{{ recalibrated.n }}</div>
+    <div class="scorecard-detail">across {{ stats|length }} tier(s)</div>
+  </div>
+  <div class="scorecard-tile">
+    <div class="scorecard-label">T1 hit · +25%</div>
+    <div class="scorecard-value {% if recalibrated.t1_rate >= 0.4 %}bull{% elif recalibrated.t1_rate < 0.2 %}bear{% endif %}">
+      {{ "%.0f"|format(recalibrated.t1_rate * 100) }}%
+    </div>
+    <div class="scorecard-detail">{{ recalibrated.t1 }} of {{ recalibrated.n }} · recalibrated</div>
+  </div>
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Avg peak return</div>
+    <div class="scorecard-value {% if recalibrated.avg_peak >= 25 %}bull{% elif recalibrated.avg_peak < 10 %}bear{% endif %}">
+      {{ "%+.1f"|format(recalibrated.avg_peak) }}%
+    </div>
+    <div class="scorecard-detail">within 60-min window</div>
+  </div>
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Best peak</div>
+    <div class="scorecard-value bull">
+      {{ "%+.1f"|format(recalibrated.best_peak or 0) }}%
+    </div>
+    <div class="scorecard-detail">best-case outcome</div>
+  </div>
+</div>
+
+<div class="panel" style="background:rgba(251,191,36,0.06); border-color:rgba(251,191,36,0.3); margin-bottom:14px;">
+  <div style="font-size:12px;">
+    <strong style="color:#fbbf24;">📐 Targets recalibrated 2026-05-20.</strong>
+    Old targets (T1 +50%, T2 +100%) hit 0% MEGA / 14% grenade in real data. New targets reflect actual outcomes: <strong>T1 +25%, T2 +50%, SL -40%.</strong> Numbers above use the new T1 against historical peaks — they show what your hit rate <em>would have been</em> with realistic targets.
+  </div>
+</div>
+{% endif %}
+
+{# ===== FILTERS ===== #}
+<div class="journal-filters">
+  <div class="filter-group">
+    <span class="filter-label">Tier</span>
+    <a href="?{{ {'tier': '', 'direction': filters.direction, 'ticker': filters.ticker}|urlencode_nonempty }}" class="filter-chip {% if not filters.tier %}active{% endif %}">All</a>
+    <a href="?{{ {'tier': 'mega', 'direction': filters.direction, 'ticker': filters.ticker}|urlencode_nonempty }}" class="filter-chip mega {% if filters.tier == 'mega' %}active{% endif %}">💎 MEGA</a>
+    <a href="?{{ {'tier': 'grenade', 'direction': filters.direction, 'ticker': filters.ticker}|urlencode_nonempty }}" class="filter-chip grenade {% if filters.tier == 'grenade' %}active{% endif %}">💥 Grenade</a>
+  </div>
+  <div class="filter-group">
+    <span class="filter-label">Direction</span>
+    <a href="?{{ {'direction': '', 'tier': filters.tier, 'ticker': filters.ticker}|urlencode_nonempty }}" class="filter-chip {% if not filters.direction %}active{% endif %}">All</a>
+    <a href="?{{ {'direction': 'bullish', 'tier': filters.tier, 'ticker': filters.ticker}|urlencode_nonempty }}" class="filter-chip {% if filters.direction == 'bullish' %}active{% endif %}">▲ Bullish</a>
+    <a href="?{{ {'direction': 'bearish', 'tier': filters.tier, 'ticker': filters.ticker}|urlencode_nonempty }}" class="filter-chip {% if filters.direction == 'bearish' %}active{% endif %}">▼ Bearish</a>
+  </div>
+  {% if filters.tier or filters.direction or filters.ticker %}
+  <a href="/journal" class="filter-chip clear">✕ clear filters</a>
+  {% endif %}
+</div>
+
+{# ===== TIER + DIMENSION BREAKDOWNS (side by side) ===== #}
+{% if stats %}
+<div class="breakdown-grid">
+
+  <div class="panel">
+    <h3 class="panel-h3">By tier</h3>
+    <table class="clean-table">
+      <thead><tr><th>Tier</th><th>N</th><th>T1 (orig +50%)</th><th>Avg peak</th><th>Best</th></tr></thead>
+      <tbody>
+        {% for tier_name, s in stats.items() %}
+        <tr>
+          <td>
+            <span class="tier-pill {{ tier_name }}">{{ '💎 MEGA' if tier_name == 'mega' else '💥 GRENADE' }}</span>
+          </td>
+          <td>{{ s.n }}</td>
+          <td class="{% if s.t1_rate >= 0.3 %}bull{% endif %}">{{ "%.0f"|format(s.t1_rate * 100) }}%</td>
+          <td class="{% if s.avg_peak_pct >= 25 %}bull{% elif s.avg_peak_pct < 10 %}bear{% endif %}">{{ "%+.1f"|format(s.avg_peak_pct) }}%</td>
+          <td class="bull">{{ "%+.1f"|format(s.best_peak_pct) }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if gex_stats %}
+  <div class="panel">
+    <h3 class="panel-h3">By GEX agreement <span class="muted" style="font-weight:400; font-size:11px;">does direction match dealer positioning?</span></h3>
+    <table class="clean-table">
+      <thead><tr><th>Agreement</th><th>N</th><th>T1</th><th>Avg peak</th></tr></thead>
+      <tbody>
+        {% for g in gex_stats %}
+        <tr>
+          <td>
+            {% if g.gex_agreement == 'agrees' %}<span class="agree-pill agrees">✓ Agrees</span>
+            {% elif g.gex_agreement == 'opposes' %}<span class="agree-pill opposes">✗ Opposes</span>
+            {% else %}<span class="muted">— unknown</span>{% endif %}
+          </td>
+          <td>{{ g.n }}</td>
+          <td>{{ "%.0f"|format(g.t1_rate * 100) }}%</td>
+          <td>{{ "%+.1f"|format(g.avg_peak_pct) }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if gex_stats|length == 0 %}
+    <div class="muted" style="font-size:11px;">No data yet — captured starting 2026-05-20.</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if hour_stats %}
+  <div class="panel">
+    <h3 class="panel-h3">By hour-of-day (ET)</h3>
+    <div class="hour-strip">
+      {% for h in hour_stats %}
+      <div class="hour-cell" title="{{ h.hour }}:00 ET · n={{ h.n }} · avg {{ '%+.1f'|format(h.avg_peak_pct) }}%">
+        <div class="hour-label">{{ h.hour }}h</div>
+        <div class="hour-bar-wrap"><div class="hour-bar" style="height:{{ (h.t1_rate * 60)|round(0)|int + 4 }}px;"></div></div>
+        <div class="hour-n muted">{{ h.n }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="muted" style="font-size:10px; text-align:center;">Bar height = T1 hit rate · N below</div>
+  </div>
+  {% endif %}
+
+</div>
+{% endif %}
+
+{# ===== PENDING (currently tracking) ===== #}
+{% if pending %}
+<h2 class="section-h">
+  <span class="live-dot"></span>
+  Currently tracking
+  <span class="muted">{{ pending|length }} open</span>
+</h2>
+<div class="entries-grid">
+  {% for e in pending %}
+  {% include "_journal_card.html" %}
+  {% endfor %}
+</div>
+{% endif %}
+
+{# ===== FINALIZED ===== #}
+{% if finalized %}
+<h2 class="section-h">
+  Finalized
+  <span class="muted">{{ finalized|length }} entries · 60-min window expired</span>
+</h2>
+<div class="entries-grid">
+  {% for e in finalized %}
+  {% include "_journal_card.html" %}
+  {% endfor %}
+</div>
+{% endif %}
+
+{# ===== PER-TICKER BREAKDOWN (collapsible at bottom) ===== #}
+{% if ticker_stats %}
+<details class="panel" style="margin-top:18px;">
+  <summary style="cursor:pointer; font-weight:700; font-size:13px;">Per-ticker × tier breakdown ({{ ticker_stats|length }} rows)</summary>
+  <table class="clean-table" style="margin-top:10px;">
+    <thead><tr><th>Ticker</th><th>Tier</th><th>N</th><th>T1 Rate</th><th>Avg Peak %</th></tr></thead>
+    <tbody>
+      {% for t in ticker_stats %}
+      <tr>
+        <td><strong><a href="/ticker/{{ t.underlying }}">{{ t.underlying }}</a></strong></td>
+        <td><span class="tier-pill {{ t.tier }}">{{ '💎' if t.tier == 'mega' else '💥' }} {{ t.tier|upper }}</span></td>
+        <td>{{ t.n }}</td>
+        <td class="{% if t.t1_rate >= 0.3 %}bull{% endif %}">{{ "%.0f"|format(t.t1_rate * 100) }}%</td>
+        <td class="{% if t.avg_peak_pct >= 25 %}bull{% elif t.avg_peak_pct < 10 %}bear{% endif %}">{{ "%+.1f"|format(t.avg_peak_pct) }}%</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% endif %}
+
+{% if not pending and not finalized %}
+<div class="panel" style="margin-top:18px;">
+  <p class="muted" style="margin:0;">
+    Journal empty. MEGA/grenade alerts get auto-captured during market hours
+    with <code>flow_stream.py</code> running. Come back tomorrow for data.
+  </p>
+</div>
+{% endif %}
+
+<style>
+.journal-header { margin-bottom: 14px; }
+.journal-subtitle { font-size: 12px; margin-top: 3px; }
+
+/* Hero scorecard */
+.hero-scorecard {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.scorecard-tile {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+.scorecard-label {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.7px;
+  color: var(--muted-text, #94a3b8);
+  margin-bottom: 4px;
+}
+.scorecard-value {
+  font-size: 26px; font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.scorecard-detail {
+  font-size: 10px; color: var(--muted-text, #94a3b8); margin-top: 2px;
+}
+
+/* Filters */
+.journal-filters {
+  display: flex; flex-wrap: wrap; gap: 16px;
+  margin-bottom: 14px; align-items: center;
+}
+.filter-group { display: flex; gap: 4px; align-items: center; }
+.filter-label {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px;
+  color: var(--muted-text, #94a3b8); margin-right: 4px;
+}
+.filter-chip {
+  display: inline-block;
+  padding: 4px 11px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  font-size: 11px; font-weight: 600;
+  text-decoration: none;
+  color: var(--text);
+  transition: all 0.15s;
+}
+.filter-chip:hover { border-color: var(--accent); }
+.filter-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+.filter-chip.mega.active   { background: #a78bfa; border-color: #a78bfa; }
+.filter-chip.grenade.active { background: #f59e0b; border-color: #f59e0b; }
+.filter-chip.clear { color: var(--muted-text, #94a3b8); font-weight: 400; }
+
+/* Breakdown grid (side-by-side stat panels) */
+.breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.panel-h3 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  margin: 0 0 8px 0;
+  color: var(--muted-text, #94a3b8);
+}
+
+/* Clean tables */
+.clean-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.clean-table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted-text, #94a3b8);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.clean-table td {
+  padding: 5px 8px;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid rgba(148,163,184,0.07);
+}
+.clean-table tbody tr:last-child td { border-bottom: none; }
+
+/* Pills */
+.tier-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+}
+.tier-pill.mega    { background: rgba(167,139,250,0.18); color: #c4b5fd; border:1px solid rgba(167,139,250,0.4); }
+.tier-pill.grenade { background: rgba(245,158,11,0.18); color: #fbbf24; border:1px solid rgba(245,158,11,0.4); }
+.agree-pill {
+  display: inline-block; padding: 2px 8px; border-radius: 10px;
+  font-size: 10px; font-weight: 700;
+}
+.agree-pill.agrees  { background: rgba(34,197,94,0.18); color: var(--bull); border:1px solid rgba(34,197,94,0.4); }
+.agree-pill.opposes { background: rgba(239,68,68,0.18); color: var(--bear); border:1px solid rgba(239,68,68,0.4); }
+
+/* Section headings */
+.section-h {
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  margin: 22px 0 10px 0;
+  display: flex; align-items: center; gap: 10px;
+}
+.section-h .muted {
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.live-dot {
+  display: inline-block;
+  width: 8px; height: 8px;
+  background: var(--bull);
+  border-radius: 50%;
+  box-shadow: 0 0 6px var(--bull);
+  animation: pulse 1.5s infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* Entry cards */
+.entries-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+/* Hour-of-day strip */
+.hour-strip {
+  display: flex; align-items: flex-end; gap: 4px;
+  padding: 4px 0; min-height: 80px;
+}
+.hour-cell {
+  flex: 1;
+  text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+}
+.hour-label { font-size: 10px; color: var(--muted-text, #94a3b8); }
+.hour-bar-wrap { display: flex; align-items: flex-end; height: 60px; }
+.hour-bar {
+  width: 14px;
+  background: linear-gradient(180deg, var(--accent), #818cf8);
+  border-radius: 2px 2px 0 0;
+  min-height: 4px;
+}
+.hour-n { font-size: 9px; }
+</style>
+
+{% endblock %}

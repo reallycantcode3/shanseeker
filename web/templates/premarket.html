@@ -1,0 +1,336 @@
+{% extends "base.html" %}
+{% block title %}Premarket Scanner — Mimir{% endblock %}
+{% block content %}
+
+<h1>Opportunity Scanner <span class="muted" style="font-size:13px; font-weight:400;">— stable base watchlist + 1-2 daily hot adds · 0-1 DTE GEX focus</span></h1>
+
+<div class="panel" style="margin-bottom:14px;">
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
+    <div style="flex:1; min-width:280px;">
+      <div style="font-size:13px;">
+        <strong>Scoring (max 120):</strong>
+        <span class="muted">gap% (30) · smart-money flow (25) · GEX shift (20) · <span style="color:#a78bfa;">king unacquired (20)</span> · volume vs avg (15) · spot near wall (10)</span>
+      </div>
+      <div class="muted" style="font-size:11px; margin-top:4px;">
+        <strong style="color:#a78bfa;">King unacquired:</strong> the strike with the day's largest |net GEX| hasn't been touched yet — high probability dealer hedging pulls price toward it. Boosted 1.5× in positive regime.
+      </div>
+      <div class="muted" style="font-size:11px; margin-top:4px;">
+        <strong style="color:#fbbf24;">0-1 DTE only:</strong> Phase 2 GEX is filtered to expirations within 1 day. Walls, king, flip, and shift % all reflect TODAY's dealer positioning — not stale monthly OI. Weekly-only tickers (PLTR, HOOD, MSTR) adaptively widen to 7 DTE.
+      </div>
+      <div class="muted" style="font-size:11px; margin-top:6px;">
+        <strong>Output:</strong> Your stable base watchlist + top 1-2 ranked non-base names get added each morning. Keeps the journal, paper trader, and ticker pages consistent day-to-day. <strong>Best run:</strong> 6-9 AM ET or 11 AM-2 PM ET. ~3 min.
+      </div>
+    </div>
+    <button id="run-scan-btn" onclick="runScan()" class="btn-scan">▶ Run Scan</button>
+  </div>
+
+  <div id="scan-progress" style="margin-top:14px; display:none;">
+    <div class="progress-bar-wrap">
+      <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%;"></div>
+      <div class="progress-bar-text">
+        <span id="progress-pct">0%</span>
+        <span id="progress-eta" class="muted"></span>
+      </div>
+    </div>
+    <div style="margin-top:6px; display:flex; justify-content:space-between; font-size:11px; gap:14px;">
+      <div>
+        <strong id="progress-phase">Starting…</strong>
+        <span class="muted" id="progress-ticker"></span>
+      </div>
+      <div class="muted">
+        <span id="progress-counter">0 / 0</span>
+        <span style="margin-left:8px;">elapsed: <span id="progress-elapsed">0s</span></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if scan %}
+<div class="panel" style="margin-bottom:14px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+    <div>
+      <span style="font-weight:700;">Today's watchlist</span>
+      <span class="muted" style="font-size:12px;"> · {{ scan.date_str }} · {{ scan.tickers|length }} tickers (base + {{ scan.hot_adds|length if scan.hot_adds else 0 }} hot adds) from {{ scan.universe_size }}-name scan universe</span>
+    </div>
+    <div class="muted" style="font-size:11px;">generated {{ scan.generated_at | int }}</div>
+  </div>
+
+  {% if scan.base_tickers %}
+  <div style="margin-top:10px;">
+    <div class="muted" style="font-size:10px; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:4px;">Base watchlist · stable {{ scan.base_tickers|length }}</div>
+    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+      {% for t in scan.base_tickers %}
+      <a href="/ticker/{{ t }}" class="watchlist-chip">
+        <strong>{{ t }}</strong>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if scan.hot_adds %}
+  <div style="margin-top:10px;">
+    <div class="muted" style="font-size:10px; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:4px;">
+      <span style="color:#fbbf24;">🔥 Today's hot adds · top-ranked from scan</span>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+      {% for t in scan.hot_adds %}
+      <a href="/ticker/{{ t }}" class="watchlist-chip hot-add-chip">
+        <span class="hot-add-spark">🔥</span>
+        <strong>{{ t }}</strong>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {# Legacy / fallback when an older scan has no base/hot split #}
+  {% if not scan.base_tickers and not scan.hot_adds %}
+  <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;">
+    {% for t in scan.tickers %}
+    <a href="/ticker/{{ t }}" class="watchlist-chip">
+      <span class="watchlist-rank">{{ loop.index }}</span>
+      <strong>{{ t }}</strong>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+{% if scan.report %}
+<h2 style="margin-top:24px;">Full scan report <span class="muted" style="font-size:12px; font-weight:400;">— top 30 by composite score</span></h2>
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Ticker</th>
+      <th>Score</th>
+      <th>Gap %</th>
+      <th>PM Vol×</th>
+      <th>Flow</th>
+      <th>GEX Shift</th>
+      <th>King Target</th>
+      <th>Wall Dist</th>
+      <th>Signals</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in scan.report[:30] %}
+    <tr class="{% if loop.index <= 15 %}pm-row-picked{% endif %}">
+      <td>{{ loop.index }}{% if loop.index <= 15 %} ⭐{% endif %}</td>
+      <td><strong><a href="/ticker/{{ r.ticker }}">{{ r.ticker }}</a></strong></td>
+      <td><strong>{{ "%.1f"|format(r.pm_score) }}</strong></td>
+      <td class="{% if r.gap_pct and r.gap_pct > 0 %}bull{% elif r.gap_pct and r.gap_pct < 0 %}bear{% endif %}">
+        {% if r.gap_pct is not none %}{{ "%+.2f"|format(r.gap_pct) }}%{% else %}—{% endif %}
+      </td>
+      <td>{% if r.pm_volume_ratio %}{{ "%.1f"|format(r.pm_volume_ratio) }}x{% else %}—{% endif %}</td>
+      <td>
+        {% if r.overnight_mega %}<span class="bull">💎{{ r.overnight_mega }}</span>{% endif %}
+        {% if r.overnight_grenade %}<span style="color:var(--warn);">💥{{ r.overnight_grenade }}</span>{% endif %}
+        {% if not r.overnight_mega and not r.overnight_grenade and r.overnight_normal %}<span class="muted">{{ r.overnight_normal }}n</span>{% endif %}
+      </td>
+      <td class="{% if r.gex_shift_pct and r.gex_shift_pct > 0 %}bull{% elif r.gex_shift_pct and r.gex_shift_pct < 0 %}bear{% endif %}">
+        {% if r.gex_shift_pct is not none %}{{ "%+.0f"|format(r.gex_shift_pct) }}%{% else %}—{% endif %}
+      </td>
+      <td>
+        {% if r.king_unacquired and r.king_strike %}
+          <span class="king-target {% if r.king_direction == 'above' %}king-up{% else %}king-down{% endif %}"
+                title="King strike ${{ '%.2f'|format(r.king_strike) }} not yet hit · today range hasn't reached it">
+            {% if r.king_direction == 'above' %}↑{% else %}↓{% endif %}
+            ${{ "%.2f"|format(r.king_strike) }}
+            <span class="muted">({{ "%+.2f"|format(r.king_distance_pct) }}%)</span>
+          </span>
+        {% elif r.king_strike %}
+          <span class="muted" title="King already inside today's range — no magnet signal">${{ "%.2f"|format(r.king_strike) }} ✓</span>
+        {% else %}—{% endif %}
+      </td>
+      <td>{% if r.nearest_wall_dist_pct is not none %}{{ "%+.2f"|format(r.nearest_wall_dist_pct) }}%{% else %}—{% endif %}</td>
+      <td class="muted" style="font-size:11px;">{{ r.reasons | join(' · ') if r.reasons else '' }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% else %}
+<div class="panel">
+  <p class="muted" style="margin:0;">No scans yet. Click the button above to run one. Output picks today's 15-ticker watchlist for Mimir.</p>
+</div>
+{% endif %}
+
+<style>
+.btn-scan {
+  padding: 9px 18px;
+  background: var(--accent);
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.4px;
+}
+.btn-scan:hover { filter: brightness(1.1); }
+.btn-scan:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Real progress bar */
+.progress-bar-wrap {
+  position: relative;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  height: 22px;
+  overflow: hidden;
+}
+.progress-bar-fill {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  background: linear-gradient(90deg, var(--accent), #818cf8);
+  transition: width 0.5s ease-out;
+  box-shadow: 0 0 12px rgba(99, 102, 241, 0.35);
+}
+.progress-bar-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: white;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  gap: 10px;
+}
+.watchlist-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  text-decoration: none;
+  color: var(--text);
+  font-size: 13px;
+}
+.watchlist-chip:hover { border-color: var(--accent); }
+.watchlist-chip.hot-add-chip {
+  background: rgba(251, 191, 36, 0.10);
+  border-color: rgba(251, 191, 36, 0.45);
+}
+.watchlist-chip.hot-add-chip:hover { border-color: #fbbf24; }
+.hot-add-spark { color: #fbbf24; font-size: 11px; }
+.watchlist-rank {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  text-align: center;
+  line-height: 18px;
+  background: var(--accent);
+  color: white;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+}
+.pm-row-picked { background: rgba(34,197,94,0.04); }
+.pm-row-picked td:first-child { color: var(--bull); font-weight: 700; }
+
+.king-target {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+}
+.king-target.king-up   { background: rgba(34,197,94,0.14); color: #4ade80; border:1px solid rgba(34,197,94,0.30); }
+.king-target.king-down { background: rgba(239,68,68,0.14); color: #f87171; border:1px solid rgba(239,68,68,0.30); }
+.king-target .muted { font-weight: 500; opacity: 0.85; }
+</style>
+
+<script>
+let scanStart = null;
+let pollInterval = null;
+
+function fmtDuration(sec) {
+  if (sec == null || sec < 0) return '—';
+  if (sec < 60) return sec + 's';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s}s`;
+}
+
+function updateProgressUI(d) {
+  const pct = d.progress_pct || 0;
+  document.getElementById('progress-bar-fill').style.width = pct + '%';
+  document.getElementById('progress-pct').textContent = pct.toFixed(1) + '%';
+  document.getElementById('progress-eta').textContent =
+    d.eta_sec != null ? `· ETA ${fmtDuration(d.eta_sec)}` : '';
+  document.getElementById('progress-phase').textContent = d.phase_label || d.status || 'Starting…';
+  document.getElementById('progress-ticker').textContent = d.current_ticker ? `· ${d.current_ticker}` : '';
+  document.getElementById('progress-counter').textContent =
+    d.total ? `${d.done} / ${d.total}` : '';
+  const elapsed = scanStart ? Math.floor((Date.now() - scanStart) / 1000) : 0;
+  document.getElementById('progress-elapsed').textContent = fmtDuration(elapsed);
+}
+
+async function runScan() {
+  const btn = document.getElementById('run-scan-btn');
+  btn.disabled = true;
+  btn.textContent = '⏳ Scanning…';
+  document.getElementById('scan-progress').style.display = 'block';
+  scanStart = Date.now();
+  try {
+    const r = await fetch('/api/premarket/scan', {method: 'POST'});
+    const d = await r.json();
+    if (d.status === 'already_running') {
+      document.getElementById('progress-phase').textContent =
+        'Another scan is already running — attaching…';
+    }
+  } catch (e) {
+    document.getElementById('progress-phase').textContent = 'Failed to start: ' + e;
+    btn.disabled = false;
+    btn.textContent = '▶ Run Scan';
+    return;
+  }
+  pollInterval = setInterval(pollStatus, 1500);
+  pollStatus();
+}
+
+async function pollStatus() {
+  try {
+    const r = await fetch('/api/premarket/status');
+    const d = await r.json();
+    updateProgressUI(d);
+    if (d.status === 'done') {
+      clearInterval(pollInterval);
+      setTimeout(() => location.reload(), 1000);
+    } else if (d.status === 'error') {
+      clearInterval(pollInterval);
+      document.getElementById('run-scan-btn').disabled = false;
+      document.getElementById('run-scan-btn').textContent = '▶ Run Scan';
+    }
+  } catch (e) {
+    console.warn('status poll failed', e);
+  }
+}
+
+// If a scan is already running when we land on the page, attach to its progress.
+(function checkActiveScan() {
+  fetch('/api/premarket/status').then(r => r.json()).then(d => {
+    if (d.status === 'running') {
+      const btn = document.getElementById('run-scan-btn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Scanning…';
+      document.getElementById('scan-progress').style.display = 'block';
+      scanStart = d.started_at * 1000;
+      pollInterval = setInterval(pollStatus, 1500);
+      pollStatus();
+    }
+  });
+})();
+</script>
+
+{% endblock %}

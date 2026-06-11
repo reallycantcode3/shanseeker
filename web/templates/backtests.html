@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Backtests — Mimir{% endblock %}
+{% block content %}
+
+<h1>Backtests <span class="muted" style="font-size:13px; font-weight:400;">— {{ items|length }} saved runs</span></h1>
+
+<div class="panel" style="margin-bottom:14px;">
+  <p class="muted" style="margin:0; font-size:13px;">
+    Backtest a day from your terminal:
+    <code style="background:var(--panel-2); padding:2px 6px; border-radius:3px;">python backtest_cli.py 2026-05-08 --save data/backtest_2026-05-08.json</code>
+  </p>
+  <p class="muted" style="margin:6px 0 0 0; font-size:12px;">
+    Note: <code>peakReturn</code> measures the highest contract price after the alert — not a realistic exit. Win rate counts any contract that ticked up, so the meaningful metric is <strong>avg peak return</strong>.
+  </p>
+</div>
+
+{% if not items %}
+<div class="panel">
+  <p class="muted">No saved backtests yet. Run one and pass <code>--save data/backtest_DATE.json</code>.</p>
+</div>
+{% else %}
+
+<table>
+  <thead>
+    <tr>
+      <th>Date</th>
+      <th>Tickers</th>
+      <th>Total</th>
+      <th>Scored</th>
+      <th>Win Rate</th>
+      <th>Avg Peak Return</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for it in items %}
+  <tr>
+    <td>{{ it.date }}</td>
+    <td><span class="muted">{{ it.tickers|length }} symbols</span></td>
+    <td>{{ it.total }}</td>
+    <td>{{ it.scored }}</td>
+    <td>{{ "%.1f"|format(it.win_rate) }}%</td>
+    <td class="{% if it.avg_return >= 0 %}bull{% else %}bear{% endif %}">
+      {{ "%+.2f"|format(it.avg_return) }}%
+    </td>
+    <td><a href="{{ url_for('backtest_detail', filename=it.file) }}" class="btn ghost" style="padding:4px 10px;">View</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% endif %}
+{% endblock %}

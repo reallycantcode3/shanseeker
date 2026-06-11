@@ -1,0 +1,537 @@
+{% extends "base.html" %}
+{% block title %}Today — Mimir{% endblock %}
+{% block content %}
+
+<div class="journal-header">
+  <h1 style="margin:0;">Today</h1>
+  <div class="muted journal-subtitle">
+    The single command view — only signals with <strong>proven edge</strong>, live now, ranked by measured expectancy.
+    Unproven signals are gathering evidence on <a href="/edge">/edge</a>.
+  </div>
+</div>
+
+{# ===== TRADE NOW — recent fires as actionable tickets ===== #}
+<div class="panel" id="trade-now-panel" style="display:none; border-color:#2d5a45;">
+  <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+    <div style="font-weight:700; font-size:13px;">
+      ⚡ TRADE NOW
+      <span class="muted" style="font-weight:400; font-size:11px;">
+        — recent fires with live contract + premium. Tiers are session-validated
+        (STRONG = the measured 90–94 band). Research tickets, not advice.
+      </span>
+    </div>
+    <span id="tn-count" style="background:#1f7a4d; color:#dfe; border-radius:10px;
+          padding:1px 9px; font-size:11px; font-weight:700;">0 live</span>
+  </div>
+  <div id="tn-cards" class="tn-cards"></div>
+</div>
+
+<style>
+  .tn-cards { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
+  .tn-card {
+    border:1px solid #2d5a45; border-radius:8px; background:#101b15;
+    padding:9px 12px; font-size:12px; line-height:1.45;
+    text-decoration:none; color:inherit; display:block;
+  }
+  .tn-card:hover { border-color:#3fbd7f; background:#13221a; }
+  .tn-card.bearish { border-color:#5a3a2d; background:#1b1310; }
+  .tn-card.bearish:hover { border-color:#bd6a40; background:#221713; }
+  .tn-row1 { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .tn-buy { background:#1f7a4d; color:#fff; font-weight:800; border-radius:4px; padding:1px 7px; font-size:11px; }
+  .tn-card.bearish .tn-buy { background:#a04a28; }
+  .tn-contract { font-weight:800; font-size:13px; letter-spacing:.3px; }
+  .tn-entry { border-radius:4px; padding:1px 7px; font-size:10px; font-weight:800; }
+  .tn-entry.now { background:#2fae72; color:#04150c; }
+  .tn-entry.ext { background:#5a5230; color:#eed; }
+  .tn-tier { border-radius:4px; padding:1px 7px; font-size:10px; font-weight:800; }
+  .tn-tier.STRONG { background:#d98e2b; color:#1a1206; }
+  .tn-tier.MODERATE { background:#3d4760; color:#cdd; }
+  .tn-tier.SATURATED { background:#5a2d2d; color:#fbb; }
+  .tn-time { margin-left:auto; color:#9aa; font-size:10px; font-variant-numeric:tabular-nums; }
+  .tn-row2 { display:flex; align-items:center; gap:10px; margin-top:3px; flex-wrap:wrap; color:#bcc; }
+  .tn-prem { font-weight:700; font-variant-numeric:tabular-nums; }
+  .tn-tag { border:1px solid #2a3142; border-radius:4px; padding:0 6px; font-size:10px; color:#9bc; }
+  .tn-ai-take { color:#7ee; font-size:10px; font-weight:700; }
+  .tn-ai-skip { color:#e99; font-size:10px; font-weight:700; }
+  .tn-thesis { color:#9aa; font-size:11px; margin-top:3px; }
+</style>
+
+<script>
+async function refreshTradeNow() {
+  try {
+    const r = await fetch('/api/trade-now');
+    const d = await r.json();
+    const panel = document.getElementById('trade-now-panel');
+    const cards = document.getElementById('tn-cards');
+    const tix = d.tickets || [];
+    document.getElementById('tn-count').textContent = tix.length + ' live';
+    if (!tix.length) { panel.style.display = 'none'; return; }
+    panel.style.display = '';
+    cards.innerHTML = tix.map(t => {
+      const ageP = t.premium_age_min <= 5 ? 'now' : `${Math.round(t.premium_age_min)}m ago`;
+      const fired = new Date(t.fired_at * 1000).toLocaleTimeString('en-US',
+        {hour:'numeric', minute:'2-digit', timeZone:'America/New_York'});
+      const entryCls = t.entry_state === 'ENTRY NOW' ? 'now' : 'ext';
+      const ai = t.ai ? (t.ai.verdict === 'TAKE'
+        ? `<span class="tn-ai-take">✓ AI TAKE ${t.ai.confidence ?? ''}</span>`
+        : `<span class="tn-ai-skip">✗ AI ${t.ai.verdict}</span>`) : '';
+      const tags = (t.tags || []).map(x => `<span class="tn-tag">${x}</span>`).join('');
+      const prem = t.premium_now ? `$${t.premium_now.toFixed(2)} <span class="muted">${ageP}</span>` : '<span class="muted">no quote</span>';
+      return `<a class="tn-card ${t.direction}" href="/ticker/${t.ticker}">
+        <div class="tn-row1">
+          <span class="tn-buy">${t.action}</span>
+          <span class="tn-contract">${t.ticker} ${t.strike} ${t.side === 'CALL' ? 'C' : 'P'}</span>
+          <span class="tn-entry ${entryCls}">${t.entry_state}</span>
+          <span class="tn-tier ${t.tier}" title="${t.tier_note}">${t.tier} ${t.confidence}</span>
+          <span class="tn-time">${fired} ET · ${t.age_min}m ago</span>
+        </div>
+        <div class="tn-row2">
+          <span class="tn-prem">${prem}</span>
+          ${tags} ${ai}
+          <span class="muted" style="font-size:10px;">tgt ${t.target ? '$'+t.target.toFixed(2) : '—'} · stop $${t.stop_underlying.toFixed(2)}</span>
+        </div>
+        <div class="tn-thesis">${t.thesis || ''}</div>
+      </a>`;
+    }).join('');
+  } catch (e) { /* keep last render */ }
+}
+refreshTradeNow();
+setInterval(refreshTradeNow, 15000);
+</script>
+
+{# ===== AI SYNTHESIS (morning brief / EOD review) ===== #}
+<div class="panel ai-panel" id="ai-panel">
+  <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+    <div style="font-weight:700; font-size:13px;">🧠 AI synthesis <span class="muted" style="font-weight:400; font-size:11px;">— Claude reviews the data (explains, never a trade signal)</span></div>
+    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+      <button class="ai-btn ai-btn-primary" id="ai-review-btn" onclick="genAI('full-review', this)">🔍 Full Review</button>
+      <button class="ai-btn" id="ai-brief-btn" onclick="genAI('morning-brief', this)">☀ Morning brief</button>
+      <button class="ai-btn" id="ai-eod-btn" onclick="genAI('eod-review', this)">🌙 EOD review</button>
+    </div>
+  </div>
+  <div id="ai-pulse" class="ai-pulse" style="display:none;">
+    <div class="ai-pulse-head"><span class="live-dot"></span> Live pulse <span class="muted" style="font-weight:400;">— Claude's read of the short-term board, auto every 15 min (market hours)</span></div>
+    <div id="ai-pulse-text" class="ai-pulse-text"></div>
+    <div id="ai-pulse-meta" class="muted" style="font-size:10px; margin-top:3px;"></div>
+  </div>
+  <div id="ai-output" class="ai-output" style="display:none;"></div>
+  <div id="ai-meta" class="muted" style="font-size:10px; margin-top:6px; display:none;"></div>
+  <div id="ai-usage" class="ai-usage muted" style="font-size:10px; margin-top:6px;"></div>
+</div>
+
+{# ===== OBSERVING / FIRED — the candidate lifecycle feed ===== #}
+<h2 class="section-h" style="margin-top:18px;">
+  👀 Mimir is observing
+  <span class="muted" id="watch-count">—</span>
+</h2>
+<div class="muted" style="font-size:11px; margin-bottom:6px;">
+  Every setup the detector sees with calibrated confidence ≥60. Climbing past 75 = fires an alert (the
+  <span style="color:#7ee">→ FIRED</span> tag links to the entry). Auto-refreshes every 20s.
+</div>
+<div id="candidates-strip" class="cand-strip"></div>
+
+<style>
+  .cand-strip { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+  .cand-chip {
+    display:flex; flex-direction:column; min-width:170px; max-width:220px;
+    padding:7px 9px; border:1px solid #2a3142; border-radius:6px;
+    background:#141821; font-size:11px; line-height:1.3;
+    text-decoration:none; color:inherit;
+  }
+  .cand-chip:hover { border-color:#3d4760; background:#1a1f2c; }
+  .cand-chip.fired { border-color:#3d6f5a; background:#15211c; }
+  .cand-chip.bullish .cand-bar-fill { background:#3fbd7f; }
+  .cand-chip.bearish .cand-bar-fill { background:#bd5040; }
+  .cand-head { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+  .cand-ticker { font-weight:700; font-size:12px; }
+  .cand-conf { font-weight:700; font-variant-numeric:tabular-nums; }
+  .cand-conf-fire { color:#7ee; }
+  .cand-meta { display:flex; justify-content:space-between; color:#9aa; font-size:10px; margin-top:2px; }
+  .cand-bar { height:3px; background:#222; border-radius:2px; overflow:hidden; margin-top:5px; position:relative; }
+  .cand-bar-fill { height:100%; transition:width 0.3s; }
+  .cand-bar-threshold {
+    position:absolute; top:-1px; bottom:-1px; left:75%; width:1px;
+    background:#7ee; opacity:0.6;
+  }
+  .cand-fired-tag { color:#7ee; font-weight:700; font-size:10px; }
+  .cand-empty { color:#777; font-size:11px; font-style:italic; padding:6px 2px; }
+  .cand-confirm { font-size:10px; margin-top:3px; font-weight:600; }
+  .cand-confirm.pending   { color:#d6a84a; }   /* held — awaiting price confirmation */
+  .cand-confirm.confirmed { color:#3fbd7f; }   /* cleared to fire */
+  .cand-confirm.rejected  { color:#bd5040; }   /* hit adverse stop first */
+  .cand-confirm.na        { color:#7a8294; }   /* no directional thesis — gate bypassed */
+</style>
+
+<script>
+async function refreshCandidates() {
+  try {
+    const r = await fetch('/api/candidates');
+    if (!r.ok) return;
+    const data = await r.json();
+    const strip = document.getElementById('candidates-strip');
+    const count = document.getElementById('watch-count');
+    // Combine: watching (active) first sorted by current_conf desc, then recent fired
+    const watching = (data.watching || []).slice().sort((a,b) => b.current_conf - a.current_conf);
+    const fired = (data.fired || []).slice().sort((a,b) => (b.fired_at||0) - (a.fired_at||0));
+    count.textContent = `${watching.length} watching · ${fired.length} fired (6h)`;
+    if (!watching.length && !fired.length) {
+      strip.innerHTML = '<div class="cand-empty">Nothing in view right now. Mimir will populate this strip as setups appear during market hours.</div>';
+      return;
+    }
+    const fmtSec = sec => sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.round(sec/60)}m` : `${Math.round(sec/3600)}h`;
+    const renderChip = c => {
+      const cls = c.direction + (c.status === 'fired' ? ' fired' : '');
+      const targetStr = c.target_strike ? `$${c.target_strike.toFixed(2)}` : '—';
+      const watch = fmtSec(c.watch_seconds || 0);
+      const confDisplay = c.status === 'fired'
+        ? `<span class="cand-fired-tag">→ FIRED @${c.current_conf}</span>`
+        : `<span class="cand-conf ${c.current_conf >= 75 ? 'cand-conf-fire' : ''}">${c.current_conf}</span>`;
+      const barWidth = Math.min(100, c.current_conf);
+      const maxIndicator = c.max_conf_seen > c.current_conf
+        ? ` <span class="muted">max ${c.max_conf_seen}</span>` : '';
+      // Pre-trade confirmation gate: only relevant while at/above fire conf and still watching.
+      // Shows WHY a high-conf setup hasn't fired yet (price hasn't confirmed the thesis).
+      let confirmRow = '';
+      const st = c.confirm_state;
+      if (c.status !== 'fired' && st && st !== 'na' && c.current_conf >= 70) {
+        const fav = (c.confirm_fav_pct || 0).toFixed(2);
+        const adv = (c.confirm_adv_pct || 0).toFixed(2);
+        const label = st === 'confirmed' ? `✓ confirmed +${fav}%`
+                    : st === 'rejected'  ? `✗ stopped first -${adv}%`
+                    : `⏳ awaiting confirm (fav +${fav}% / 0.15)`;
+        confirmRow = `<div class="cand-confirm ${st}">${label}</div>`;
+      }
+      return `<a class="cand-chip ${cls}" href="/ticker/${c.ticker}" title="${(c.calibration_note||'').replace(/"/g,"'")}">
+        <div class="cand-head">
+          <span class="cand-ticker">${c.ticker}</span>
+          ${confDisplay}
+        </div>
+        <div class="muted" style="font-size:10px;">${c.setup_type.replace(/_/g,' ')} · ${c.direction}</div>
+        <div class="cand-bar">
+          <div class="cand-bar-fill" style="width:${barWidth}%;"></div>
+          <div class="cand-bar-threshold" title="fire threshold = 75"></div>
+        </div>
+        ${confirmRow}
+        <div class="cand-meta">
+          <span>tgt ${targetStr}</span>
+          <span>${watch} · ${c.cycles_seen}c${maxIndicator}</span>
+        </div>
+      </a>`;
+    };
+    // Watching first, then fired
+    strip.innerHTML = [...watching, ...fired].map(renderChip).join('');
+  } catch (e) {
+    console.warn('candidates refresh failed', e);
+  }
+}
+refreshCandidates();
+setInterval(refreshCandidates, 20000);
+</script>
+
+{# ===== PROVEN, FIRING NOW ===== #}
+{% if proven_now %}
+<h2 class="section-h"><span class="live-dot"></span> Proven edge · firing now <span class="muted">{{ proven_now|length }}</span></h2>
+<div class="cmd-grid">
+  {% for s in proven_now %}
+  <div class="cmd-card proven" data-direction="{{ s.direction }}">
+    <div class="cmd-card-top">
+      <a href="/ticker/{{ s.ticker }}" class="cmd-ticker">{{ s.ticker }}</a>
+      <span class="edge-badge proven">PROVEN</span>
+    </div>
+    <div class="cmd-setup">
+      {% if s.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %}
+      <strong>{{ s.setup_type.replace('_', ' ') }}</strong>
+      <span class="muted">conf {{ s.confidence }}</span>
+    </div>
+    {% if s.trade_idea %}
+    <div class="cmd-trade">
+      {{ s.trade_idea.action }} ${{ "%.0f"|format(s.trade_idea.suggested_strike) }}
+      <span class="muted">{{ s.trade_idea.dte_label }} · {{ s.trade_idea.moneyness }}</span>
+    </div>
+    {% endif %}
+    <div class="cmd-edge-stats">
+      <span title="measured expectancy score">exp <strong>{{ "%.2f"|format(s.edge_expectancy) }}</strong></span>
+      <span title="historical target-hit rate">{{ "%.0f"|format(s.edge_win_rate * 100) }}% win</span>
+      {% if s.edge_mfe_mae %}<span title="MFE:MAE ratio">{{ "%.2f"|format(s.edge_mfe_mae) }} MFE:MAE</span>{% endif %}
+      <span class="muted">n={{ s.edge_n }}</span>
+    </div>
+    <div class="cmd-context muted">
+      {{ s.regime }} regime · spot ${{ "%.2f"|format(s.spot) if s.spot else "—" }}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="panel" style="margin-bottom:14px;">
+  <div style="font-size:14px; font-weight:700; margin-bottom:4px;">No proven-edge setups firing right now.</div>
+  <div class="muted" style="font-size:12px;">
+    This is normal and honest — proven edge is rare. The tool stays quiet rather than
+    manufacturing trades. {% if proven_catalogue %}When one of your proven setups
+    ({{ proven_catalogue|map(attribute='setup_type')|join(', ') }}) fires on a watchlist
+    ticker, it appears here.{% else %}No setups have cleared the strict edge bar yet —
+    keep gathering data via the collector.{% endif %}
+  </div>
+</div>
+{% endif %}
+
+{# ===== PROVEN CATALOGUE (what's allowed to fire) ===== #}
+{% if proven_catalogue %}
+<div class="panel" style="margin-bottom:14px;">
+  <h3 class="panel-h3">Proven-edge catalogue <span class="muted" style="font-weight:400; text-transform:none; letter-spacing:0;">— signals that cleared the strict gate (n≥30, win-lb≥50%, MFE:MAE≥1.1)</span></h3>
+  <table class="clean-table">
+    <thead><tr><th>Setup</th><th>Dir</th><th>Expectancy</th><th>Win</th><th>MFE:MAE</th><th>N</th></tr></thead>
+    <tbody>
+      {% for c in proven_catalogue %}
+      <tr>
+        <td><strong>{{ c.setup_type.replace('_', ' ') }}</strong></td>
+        <td>{% if c.direction == 'bullish' %}<span class="bull">▲ bull</span>{% else %}<span class="bear">▼ bear</span>{% endif %}</td>
+        <td class="bull"><strong>{{ "%.2f"|format(c.expectancy) }}</strong></td>
+        <td>{{ "%.0f"|format(c.win_rate * 100) }}%</td>
+        <td>{{ "%.2f"|format(c.mfe_mae) if c.mfe_mae else "—" }}</td>
+        <td>{{ c.n }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# ===== WATCH (gathering evidence) ===== #}
+{% if watch_now %}
+<details class="panel" style="margin-bottom:14px;">
+  <summary style="cursor:pointer; font-weight:700; font-size:13px;">
+    Watch · firing but unproven ({{ watch_now|length }})
+    <span class="muted" style="font-weight:400;">— gathering edge data, not actionable</span>
+  </summary>
+  <div class="cmd-grid" style="margin-top:10px;">
+    {% for s in watch_now %}
+    <div class="cmd-card watch" data-direction="{{ s.direction }}">
+      <div class="cmd-card-top">
+        <a href="/ticker/{{ s.ticker }}" class="cmd-ticker">{{ s.ticker }}</a>
+        <span class="edge-badge watch">WATCH</span>
+      </div>
+      <div class="cmd-setup">
+        {% if s.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %}
+        <strong>{{ s.setup_type.replace('_', ' ') }}</strong>
+        <span class="muted">conf {{ s.confidence }}</span>
+      </div>
+      <div class="cmd-context muted">{{ s.edge_reason }}</div>
+    </div>
+    {% endfor %}
+  </div>
+</details>
+{% endif %}
+
+{# ===== WATCHLIST GEX CONTEXT STRIP ===== #}
+{% if ticker_context %}
+<div class="panel">
+  <h3 class="panel-h3">Watchlist GEX context</h3>
+  <div class="ctx-strip">
+    {% for c in ticker_context %}
+    <a href="/ticker/{{ c.ticker }}" class="ctx-chip {% if c.regime == 'positive' %}ctx-pos{% else %}ctx-neg{% endif %} {% if c.conflicted %}ctx-conflict{% endif %}">
+      <span class="ctx-ticker">{{ c.ticker }}</span>
+      <span class="ctx-regime">{{ '＋' if c.regime == 'positive' else '－' }} {{ c.regime_strength or '' }}</span>
+      <span class="ctx-gex muted">{{ c.total_net_gex_fmt }}</span>
+    </a>
+    {% endfor %}
+  </div>
+  <div class="muted" style="font-size:10px; margin-top:6px;">
+    ＋ positive (pin/magnet) · － negative (accelerator/squeeze) · dimmed = conflicted GEX
+  </div>
+</div>
+{% endif %}
+
+<script>
+const AI_BTNS = ['ai-review-btn', 'ai-brief-btn', 'ai-eod-btn'];
+
+async function genAI(kind, btn) {
+  const out = document.getElementById('ai-output');
+  const meta = document.getElementById('ai-meta');
+  AI_BTNS.forEach(id => { const b = document.getElementById(id); if (b) b.disabled = true; });
+  const orig = btn.textContent;
+  btn.textContent = '⏳ thinking…';
+  out.style.display = 'block';
+  out.textContent = 'Synthesizing…';
+  meta.style.display = 'none';
+  try {
+    const r = await fetch('/api/ai/' + kind, {method: 'POST'});
+    const d = await r.json();
+    if (!r.ok) {
+      out.textContent = '⚠ ' + (d.error || 'failed');
+    } else {
+      out.textContent = d.text;
+      meta.style.display = 'block';
+      meta.textContent = `${d.model} · ${d.input_tokens} in / ${d.output_tokens} out`
+        + (d.cache_read_tokens ? ` · ${d.cache_read_tokens} cached` : '')
+        + ` · ~$${(d.cost_usd || 0).toFixed(4)}`;
+      refreshUsage();
+    }
+  } catch (e) {
+    out.textContent = '⚠ error: ' + e;
+  }
+  AI_BTNS.forEach(id => { const b = document.getElementById(id); if (b) b.disabled = false; });
+  btn.textContent = orig;
+}
+
+async function refreshUsage() {
+  try {
+    const u = await (await fetch('/api/ai/usage')).json();
+    const el = document.getElementById('ai-usage');
+    if (!el) return;
+    const warn = u.over;
+    el.innerHTML = `This month: <strong>$${(u.month_spend||0).toFixed(3)}</strong> / $${(u.cap||0).toFixed(2)} cap`
+      + ` · ${u.calls} calls`
+      + (warn ? ' <span style="color:var(--warn); font-weight:700;">⚠ over soft cap — calls still allowed</span>' : '');
+    el.style.color = warn ? 'var(--warn)' : '';
+  } catch (e) {}
+}
+
+// On load: show latest cached Full Review (preferred) or morning brief — never auto-spends.
+(function loadLatestAI() {
+  const out = document.getElementById('ai-output');
+  const meta = document.getElementById('ai-meta');
+  async function showCached(kind, label) {
+    const d = await (await fetch('/api/ai/latest/' + kind)).json();
+    if (d && d.text) {
+      out.style.display = 'block'; out.textContent = d.text;
+      meta.style.display = 'block';
+      const ago = d.created_at ? Math.round((Date.now()/1000 - d.created_at)/60) : null;
+      meta.textContent = `cached ${label}${ago != null ? ' · ' + ago + 'm ago' : ''} · regenerate above for fresh`;
+      return true;
+    }
+    return false;
+  }
+  (async () => {
+    if (!(await showCached('full_review', 'review'))) {
+      await showCached('morning_brief', 'brief');
+    }
+  })();
+  refreshUsage();
+  refreshPulse();
+  setInterval(refreshPulse, 60000);  // pick up new 15-min pulses
+  // Hide AI panel entirely if no API key configured
+  fetch('/api/ai/status').then(r => r.json()).then(d => {
+    if (!d.available) {
+      const p = document.getElementById('ai-panel');
+      if (p) p.style.display = 'none';
+    }
+  }).catch(() => {});
+})();
+
+async function refreshPulse() {
+  try {
+    const d = await (await fetch('/api/ai/latest/pulse')).json();
+    const box = document.getElementById('ai-pulse');
+    if (!d || !d.text) return;
+    box.style.display = 'block';
+    document.getElementById('ai-pulse-text').textContent = d.text;
+    const ago = d.created_at ? Math.round((Date.now()/1000 - d.created_at)/60) : null;
+    document.getElementById('ai-pulse-meta').textContent =
+      (ago != null ? ago + 'm ago' : '') + ` · ~$${(d.cost_usd||0).toFixed(4)}`;
+  } catch (e) {}
+}
+</script>
+
+<style>
+.journal-header { margin-bottom: 14px; }
+.journal-subtitle { font-size: 12px; margin-top: 3px; }
+.section-h {
+  font-size: 14px; text-transform: uppercase; letter-spacing: 0.7px;
+  margin: 18px 0 10px 0; display: flex; align-items: center; gap: 10px;
+}
+.section-h .muted { font-size: 11px; font-weight: 400; }
+.live-dot {
+  display: inline-block; width: 8px; height: 8px;
+  background: var(--bull); border-radius: 50%;
+  box-shadow: 0 0 6px var(--bull); animation: pulse 1.5s infinite;
+}
+@keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.35;} }
+
+.cmd-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.cmd-card {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 7px;
+}
+.cmd-card.proven { border-left: 3px solid var(--bull); }
+.cmd-card.proven[data-direction="bearish"] { border-left: 3px solid var(--bear); }
+.cmd-card.watch { opacity: 0.72; }
+.cmd-card-top { display: flex; justify-content: space-between; align-items: center; }
+.cmd-ticker { font-size: 17px; font-weight: 800; text-decoration: none; color: var(--text); }
+.cmd-ticker:hover { color: var(--accent); }
+.cmd-setup { font-size: 13px; }
+.cmd-trade {
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 4px; padding: 5px 9px; font-size: 12px; font-weight: 700;
+}
+.cmd-edge-stats {
+  display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 0; border-top: 1px dashed rgba(148,163,184,0.15);
+}
+.cmd-context { font-size: 10px; }
+
+.edge-badge {
+  display: inline-block; padding: 2px 8px; border-radius: 10px;
+  font-size: 9px; font-weight: 800; letter-spacing: 0.5px;
+}
+.edge-badge.proven { background: rgba(34,197,94,0.18); color: #4ade80; border:1px solid rgba(34,197,94,0.4); }
+.edge-badge.watch  { background: rgba(251,191,36,0.15); color: #fbbf24; border:1px solid rgba(251,191,36,0.35); }
+
+.panel-h3 {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.7px;
+  margin: 0 0 8px 0; color: var(--text);
+}
+.clean-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.clean-table th {
+  text-align: left; font-weight: 600; font-size: 10px;
+  text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted-text, #94a3b8);
+  padding: 4px 8px; border-bottom: 1px solid var(--border);
+}
+.clean-table td {
+  padding: 5px 8px; font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid rgba(148,163,184,0.07);
+}
+.clean-table tbody tr:last-child td { border-bottom: none; }
+
+.ctx-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.ctx-chip {
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 6px 10px; border-radius: 5px;
+  border: 1px solid var(--border); text-decoration: none; color: var(--text);
+  min-width: 78px;
+}
+.ctx-chip.ctx-pos { background: rgba(34,197,94,0.06); border-color: rgba(34,197,94,0.25); }
+.ctx-chip.ctx-neg { background: rgba(239,68,68,0.06); border-color: rgba(239,68,68,0.25); }
+.ctx-chip.ctx-conflict { opacity: 0.45; }
+.ctx-chip:hover { border-color: var(--accent); }
+.ctx-ticker { font-weight: 800; font-size: 13px; }
+.ctx-regime { font-size: 10px; }
+.ctx-gex { font-size: 10px; font-variant-numeric: tabular-nums; }
+
+.ai-panel { margin-bottom: 14px; border-left: 3px solid #a78bfa; }
+.ai-btn {
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+  padding: 5px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600;
+}
+.ai-btn:hover { border-color: #a78bfa; color: #c4b5fd; }
+.ai-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ai-btn-primary { background: #a78bfa; color: #0a0e1a; border-color: #a78bfa; }
+.ai-btn-primary:hover { filter: brightness(1.08); color: #0a0e1a; }
+.ai-pulse {
+  margin-top: 10px; padding: 9px 12px;
+  background: rgba(34,197,94,0.05); border: 1px solid rgba(34,197,94,0.22);
+  border-radius: 5px;
+}
+.ai-pulse-head { font-size: 11px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+.ai-pulse-text { font-size: 12px; line-height: 1.5; margin-top: 5px; white-space: pre-wrap; }
+.ai-output {
+  margin-top: 10px; padding: 12px 14px;
+  background: rgba(167,139,250,0.06); border: 1px solid rgba(167,139,250,0.25);
+  border-radius: 5px; font-size: 13px; line-height: 1.55; white-space: pre-wrap;
+}
+</style>
+
+{% endblock %}

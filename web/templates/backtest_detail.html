@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Backtest {{ data.date }} — Mimir{% endblock %}
+{% block content %}
+
+<h1>Backtest {{ data.date }} <span class="muted" style="font-size:13px; font-weight:400;">— {{ filename }}</span></h1>
+
+<div class="kpis">
+  <div class="kpi">
+    <div class="kpi-label">Total Alerts</div>
+    <div class="kpi-value">{{ data.outcomes|length }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Watchlist Coverage</div>
+    <div class="kpi-value">{{ data.tickers|length }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Elapsed</div>
+    <div class="kpi-value">{{ "%.0f"|format(data.elapsed_seconds) }}s</div>
+  </div>
+</div>
+
+<div class="two-col">
+  <div>
+    <div class="panel">
+      <h2>By Alert Type</h2>
+      <table>
+        <thead><tr><th>Alert Name</th><th>n</th><th>Win Rate</th><th>Avg Peak</th><th>Best</th><th>Worst</th></tr></thead>
+        <tbody>
+        {% for name, b in data.by_alert_name.items() %}
+        <tr>
+          <td>{{ name }}</td>
+          <td>{{ b.count }}</td>
+          <td>{{ "%.1f"|format(b.win_rate * 100) }}%</td>
+          <td class="{% if b.avg_return >= 0 %}bull{% else %}bear{% endif %}">{{ "%+.2f"|format(b.avg_return) }}%</td>
+          <td class="bull">{{ "%+.2f"|format(b.best) }}%</td>
+          <td class="bear">{{ "%+.2f"|format(b.worst) }}%</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel">
+      <h2>By Ticker</h2>
+      <table>
+        <thead><tr><th>Ticker</th><th>n</th><th>Win Rate</th><th>Avg Peak</th></tr></thead>
+        <tbody>
+        {% for tkr, b in data.by_ticker.items() %}
+        <tr>
+          <td><a href="{{ url_for('ticker_detail', ticker=tkr) }}" style="color:var(--accent); text-decoration:none;">{{ tkr }}</a></td>
+          <td>{{ b.count }}</td>
+          <td>{{ "%.1f"|format(b.win_rate * 100) }}%</td>
+          <td class="{% if b.avg_return >= 0 %}bull{% else %}bear{% endif %}">{{ "%+.2f"|format(b.avg_return) }}%</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>All Alerts</h2>
+      <table>
+        <thead><tr><th>Ticker</th><th>C/P</th><th>Strike</th><th>Alert</th><th>Entry</th><th>Peak %</th></tr></thead>
+        <tbody>
+        {% for o in data.outcomes %}
+        <tr>
+          <td>{{ o.underlying }}</td>
+          <td class="{% if o.is_call %}bull{% else %}bear{% endif %}">{{ 'C' if o.is_call else 'P' }}</td>
+          <td>{% if o.strike %}${{ "%.0f"|format(o.strike) }}{% else %}—{% endif %}</td>
+          <td>{{ o.alert_name }}</td>
+          <td>${{ "%.2f"|format(o.entry_price) }}</td>
+          <td class="{% if (o.peak_return_pct or 0) >= 0 %}bull{% else %}bear{% endif %}">
+            {% if o.peak_return_pct is not none %}{{ "%+.2f"|format(o.peak_return_pct) }}%{% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{% endblock %}

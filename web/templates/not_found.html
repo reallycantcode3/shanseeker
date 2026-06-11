@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel">
+  <h1>{{ ticker }}</h1>
+  {% if error %}
+    <p class="bear" style="font-size:14px;">{{ error }}</p>
+  {% else %}
+    <p class="muted">No snapshot yet for this ticker. Use the search bar above to fetch a fresh GEX snapshot.</p>
+  {% endif %}
+  <a href="{{ url_for('index') }}" class="btn ghost">← Back to dashboard</a>
+</div>
+{% endblock %}

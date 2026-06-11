@@ -1,0 +1,574 @@
+{% extends "base.html" %}
+{% block title %}Swing Trades — Mimir{% endblock %}
+{% block content %}
+
+<h1>Swing Trades <span class="muted" style="font-size:13px; font-weight:400;">— curated picks from swing scans · lifecycle: watching → entered → closed</span></h1>
+
+{% if total == 0 %}
+<div class="panel">
+  <p class="muted" style="margin:0;">
+    No swing trades yet. Run a scan at <a href="/swing">/swing</a>, then click <strong>+ Watch</strong> on any pick to add it here.
+  </p>
+</div>
+{% else %}
+<div class="panel" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+  <div class="muted" style="font-size:12px;">
+    Premium tracking via Bullflow peakReturn (10-min lookback). Use <strong>↻</strong> on each card to refresh one, or:
+  </div>
+  <button class="btn-scan" id="refresh-all-btn" onclick="refreshAllPremiums(this)" style="padding:6px 14px;">↻ Refresh all premiums</button>
+</div>
+{% endif %}
+
+{% set section_meta = [
+  ('watching', '👁 Watching', 'Trades you\'re monitoring for entry.'),
+  ('entered', '📈 Entered', 'Live positions — manage exits here.'),
+  ('closed', '✓ Closed', 'Completed trades — review P&L.'),
+  ('dismissed', '🗑 Dismissed', 'Setups you skipped — kept for the record.')
+] %}
+
+{% for status, label, blurb in section_meta %}
+{% set bucket = grouped.get(status, []) %}
+{% if bucket %}
+<h2 style="margin-top:22px; display:flex; align-items:center; gap:10px;">
+  {{ label }}
+  <span class="muted" style="font-size:12px; font-weight:400;">({{ bucket|length }})</span>
+</h2>
+<div class="muted" style="font-size:11px; margin-bottom:8px;">{{ blurb }}</div>
+
+<div class="trades-grid">
+  {% for t in bucket %}
+  <div class="trade-card" data-direction="{{ t.direction }}" data-trade-id="{{ t.id }}">
+    <div class="trade-card-header">
+      <div>
+        <a href="/ticker/{{ t.ticker }}" class="trade-ticker">{{ t.ticker }}</a>
+        {% if t.sector %}<span class="sector-chip">{{ t.sector }}</span>{% endif %}
+        {% if t.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %}
+      </div>
+      <div style="display:flex; gap:6px; align-items:center;">
+        {% if t.status == 'watching' %}
+        <button class="lifecycle-btn enter" onclick="markEntered({{ t.id }})">Mark Entered</button>
+        <button class="lifecycle-btn dismiss" onclick="markDismissed({{ t.id }})">Dismiss</button>
+        {% elif t.status == 'entered' %}
+        <button class="lifecycle-btn close" onclick="markClosed({{ t.id }})">Mark Closed</button>
+        {% endif %}
+        <button class="lifecycle-btn delete" onclick="deleteTrade({{ t.id }})" title="Delete this trade record">✕</button>
+      </div>
+    </div>
+
+    <div class="trade-setup">
+      <strong>{{ t.setup.replace('_', ' ') }}</strong>
+      <span class="muted">conf {{ "%.0f"|format(t.confidence or 0) }} · score {{ "%.0f"|format(t.score or 0) }}</span>
+    </div>
+
+    {% if t.trade_action %}
+    <div class="trade-contract">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div>
+          {{ t.trade_action }} ${{ "%.2f"|format(t.trade_strike) }} {{ t.trade_dte }}d
+          <span class="muted" style="font-size:11px;">· {{ t.trade_moneyness or "" }}</span>
+        </div>
+        <button class="lifecycle-btn" onclick="refreshPremium({{ t.id }}, this)" title="Refresh current premium">↻</button>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:6px; font-size:11px;">
+        <div>
+          <div class="muted">Premium @ add</div>
+          <div style="font-weight:700; font-variant-numeric:tabular-nums;">
+            {% if t.premium_at_add %}${{ "%.2f"|format(t.premium_at_add) }}{% else %}<span class="muted">—</span>{% endif %}
+          </div>
+        </div>
+        <div>
+          <div class="muted">Current premium</div>
+          <div class="premium-current-{{ t.id }}" style="font-weight:700; font-variant-numeric:tabular-nums;">
+            {% if t.current_premium %}
+              <span class="{% if t.premium_at_add and t.current_premium > t.premium_at_add %}bull{% elif t.premium_at_add and t.current_premium < t.premium_at_add %}bear{% endif %}">${{ "%.2f"|format(t.current_premium) }}</span>
+              {% if t.premium_at_add %}
+                <span class="muted" style="font-size:10px;">
+                  {% set pct_change = ((t.current_premium - t.premium_at_add) / t.premium_at_add * 100) %}
+                  ({{ "%+.1f"|format(pct_change) }}%)
+                </span>
+              {% endif %}
+            {% else %}<span class="muted">—</span>{% endif %}
+          </div>
+        </div>
+      </div>
+      {% if t.expiration_date %}
+      <div class="muted" style="font-size:10px; margin-top:4px;">
+        Exp {{ t.expiration_date }} · {{ t.option_symbol or "" }}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="trade-chart" data-ticker="{{ t.ticker }}" onclick="openChartModal('{{ t.ticker }}')" title="Click to expand">
+      <div class="trade-chart-loading muted">Loading chart…</div>
+      <div class="swing-chart-expand">⤢</div>
+    </div>
+
+    <table class="trade-levels">
+      <tr><td>Spot at add</td><td>${{ "%.2f"|format(t.spot_at_add) if t.spot_at_add else "—" }}</td></tr>
+      {% if t.entry_low and t.entry_high %}
+      <tr><td>Entry zone</td><td>${{ "%.2f"|format(t.entry_low) }} – ${{ "%.2f"|format(t.entry_high) }}</td></tr>
+      {% endif %}
+      {% if t.target_1 %}<tr><td>T1</td><td class="{% if t.direction == 'bullish' %}bull{% else %}bear{% endif %}">${{ "%.2f"|format(t.target_1) }}</td></tr>{% endif %}
+      {% if t.target_2 %}<tr><td>T2</td><td class="{% if t.direction == 'bullish' %}bull{% else %}bear{% endif %}">${{ "%.2f"|format(t.target_2) }}</td></tr>{% endif %}
+      {% if t.stop %}<tr><td>Stop</td><td class="muted">${{ "%.2f"|format(t.stop) }}</td></tr>{% endif %}
+    </table>
+
+    {% if t.status == 'entered' or t.status == 'closed' %}
+    <div class="trade-position">
+      <div style="font-weight:700; font-size:11px; margin-bottom:4px;">Position</div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:11px;">
+        <div><span class="muted">Entry $</span> ${{ "%.2f"|format(t.entered_price) if t.entered_price else "—" }}</div>
+        <div><span class="muted">Contracts</span> {{ t.entered_contracts or "—" }}</div>
+        {% if t.closed_price %}
+        <div><span class="muted">Close $</span> ${{ "%.2f"|format(t.closed_price) }}</div>
+        <div><span class="muted">P&L</span>
+          {% if t.realized_pnl %}
+            <span class="{% if t.realized_pnl > 0 %}bull{% else %}bear{% endif %}">${{ "%+.2f"|format(t.realized_pnl) }}</span>
+          {% else %}—{% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    <textarea class="trade-notes" placeholder="Notes (auto-saves)…"
+              onblur="saveNotes({{ t.id }}, this.value)">{{ t.notes or "" }}</textarea>
+
+    <div class="muted" style="font-size:10px;">added {{ t.added_at | datetime_local }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endfor %}
+
+<!-- Popout chart modal -->
+<div id="chart-modal" class="chart-modal" onclick="closeChartModal(event)">
+  <div class="chart-modal-inner" onclick="event.stopPropagation()">
+    <div class="chart-modal-header">
+      <div>
+        <strong id="chart-modal-ticker"></strong>
+        <span class="muted" id="chart-modal-meta" style="font-size:11px; margin-left:8px;"></span>
+      </div>
+      <button class="chart-modal-close" onclick="closeChartModal()">✕</button>
+    </div>
+    <div id="chart-modal-body"></div>
+  </div>
+</div>
+
+<!-- Entry-details prompt (used when marking a trade as entered) -->
+<div id="entry-modal" class="chart-modal" onclick="if(event.target.id==='entry-modal')closeEntryModal()">
+  <div class="chart-modal-inner" style="height:auto; max-width:420px;" onclick="event.stopPropagation()">
+    <div class="chart-modal-header">
+      <strong>Mark trade as entered</strong>
+      <button class="chart-modal-close" onclick="closeEntryModal()">✕</button>
+    </div>
+    <div style="padding:16px;">
+      <label style="font-size:11px; color:var(--muted-text);">Entry premium per contract ($)</label>
+      <input type="number" step="0.01" id="entry-price-input" placeholder="e.g. 2.85"
+              style="width:100%; padding:6px 8px; background:var(--panel-2); border:1px solid var(--border); border-radius:3px; color:var(--text); margin:4px 0 10px;">
+      <label style="font-size:11px; color:var(--muted-text);">Contracts</label>
+      <input type="number" step="1" id="entry-contracts-input" placeholder="e.g. 2" value="1"
+              style="width:100%; padding:6px 8px; background:var(--panel-2); border:1px solid var(--border); border-radius:3px; color:var(--text); margin:4px 0 12px;">
+      <button onclick="submitEntered()" class="btn-scan" style="width:100%;">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Close-details prompt -->
+<div id="close-modal" class="chart-modal" onclick="if(event.target.id==='close-modal')closeCloseModal()">
+  <div class="chart-modal-inner" style="height:auto; max-width:420px;" onclick="event.stopPropagation()">
+    <div class="chart-modal-header">
+      <strong>Close trade</strong>
+      <button class="chart-modal-close" onclick="closeCloseModal()">✕</button>
+    </div>
+    <div style="padding:16px;">
+      <label style="font-size:11px; color:var(--muted-text);">Closing premium per contract ($)</label>
+      <input type="number" step="0.01" id="close-price-input" placeholder="e.g. 4.20"
+              style="width:100%; padding:6px 8px; background:var(--panel-2); border:1px solid var(--border); border-radius:3px; color:var(--text); margin:4px 0 12px;">
+      <button onclick="submitClosed()" class="btn-scan" style="width:100%;">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<style>
+.btn-scan {
+  padding: 9px 18px; background: var(--accent); color: white;
+  border: none; border-radius: 5px; cursor: pointer;
+  font-weight: 700; font-size: 13px; letter-spacing: 0.4px;
+}
+.trades-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+}
+.trade-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.trade-card[data-direction="bullish"] { border-left: 3px solid var(--bull); }
+.trade-card[data-direction="bearish"] { border-left: 3px solid var(--bear); }
+.trade-card-header {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}
+.trade-ticker {
+  font-size: 17px; font-weight: 800;
+  text-decoration: none; color: var(--text);
+}
+.trade-ticker:hover { color: var(--accent); }
+.sector-chip {
+  display: inline-block;
+  background: var(--panel-2); border: 1px solid var(--border);
+  padding: 2px 7px; border-radius: 3px;
+  font-size: 10px; color: var(--muted-text, #94a3b8); margin-left: 4px;
+}
+.trade-setup { font-size: 12px; }
+.trade-contract {
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 4px; padding: 6px 10px;
+  font-weight: 700; font-size: 12px;
+}
+.trade-chart {
+  width: 100%; height: 180px;
+  background: #0a0e1a;
+  border: 1px solid var(--border); border-radius: 4px;
+  position: relative; cursor: zoom-in;
+}
+.trade-chart:hover { border-color: var(--accent); }
+.trade-chart-loading {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px;
+}
+.swing-chart-expand {
+  position: absolute;
+  top: 6px; right: 8px;
+  font-size: 14px;
+  color: rgba(148, 163, 184, 0.65);
+  pointer-events: none;
+  background: rgba(10, 14, 26, 0.7);
+  padding: 0 4px;
+  border-radius: 3px;
+  z-index: 2;
+}
+.trade-chart:hover .swing-chart-expand { color: var(--accent); }
+.trade-levels { width: 100%; font-size: 12px; }
+.trade-levels td { padding: 2px 0; font-variant-numeric: tabular-nums; }
+.trade-levels td:first-child { color: var(--muted-text, #94a3b8); width: 40%; }
+.trade-position {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px; padding: 7px 9px;
+}
+.trade-notes {
+  width: 100%; box-sizing: border-box;
+  background: var(--panel-2); border: 1px solid var(--border);
+  color: var(--text); border-radius: 3px;
+  padding: 6px 8px; font-size: 11px; font-family: inherit;
+  resize: vertical; min-height: 40px;
+}
+
+.lifecycle-btn {
+  background: var(--panel-2); border: 1px solid var(--border);
+  color: var(--text); padding: 3px 9px;
+  border-radius: 3px; cursor: pointer; font-size: 11px; font-weight: 700;
+}
+.lifecycle-btn:hover { border-color: var(--accent); color: var(--accent); }
+.lifecycle-btn.enter:hover { border-color: var(--bull); color: var(--bull); }
+.lifecycle-btn.close:hover { border-color: var(--warn); color: var(--warn); }
+.lifecycle-btn.delete:hover { border-color: var(--bear); color: var(--bear); }
+.lifecycle-btn.dismiss:hover { border-color: var(--muted-text); color: var(--muted-text); }
+
+/* Popout chart modal (shared with /swing) */
+.chart-modal {
+  display: none;
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0, 0, 0, 0.85);
+  align-items: center; justify-content: center;
+  padding: 30px;
+}
+.chart-modal.open { display: flex; }
+.chart-modal-inner {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 6px;
+  width: min(1400px, 95vw); height: min(800px, 85vh);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.chart-modal-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+}
+.chart-modal-close {
+  background: transparent; border: 1px solid var(--border);
+  color: var(--text); padding: 4px 12px;
+  border-radius: 3px; cursor: pointer; font-size: 14px;
+}
+.chart-modal-close:hover { background: var(--panel-2); }
+#chart-modal-body { flex: 1; padding: 8px; }
+</style>
+
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+// ====================================================================
+// Lifecycle handlers
+// ====================================================================
+let _pendingEnterId = null;
+let _pendingCloseId = null;
+
+function markEntered(id) {
+  _pendingEnterId = id;
+  document.getElementById('entry-modal').classList.add('open');
+  document.getElementById('entry-price-input').value = '';
+  document.getElementById('entry-price-input').focus();
+}
+function closeEntryModal() {
+  document.getElementById('entry-modal').classList.remove('open');
+  _pendingEnterId = null;
+}
+async function submitEntered() {
+  const price = parseFloat(document.getElementById('entry-price-input').value);
+  const contracts = parseFloat(document.getElementById('entry-contracts-input').value) || 1;
+  if (!price || price <= 0) { alert('Enter a valid premium'); return; }
+  await fetch(`/api/swing/trades/${_pendingEnterId}/update`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({status: 'entered', entered_price: price, entered_contracts: contracts}),
+  });
+  closeEntryModal();
+  location.reload();
+}
+
+function markClosed(id) {
+  _pendingCloseId = id;
+  document.getElementById('close-modal').classList.add('open');
+  document.getElementById('close-price-input').value = '';
+  document.getElementById('close-price-input').focus();
+}
+function closeCloseModal() {
+  document.getElementById('close-modal').classList.remove('open');
+  _pendingCloseId = null;
+}
+async function submitClosed() {
+  const price = parseFloat(document.getElementById('close-price-input').value);
+  if (!price || price < 0) { alert('Enter a valid close premium'); return; }
+  await fetch(`/api/swing/trades/${_pendingCloseId}/update`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({status: 'closed', closed_price: price}),
+  });
+  closeCloseModal();
+  location.reload();
+}
+
+async function markDismissed(id) {
+  if (!confirm('Dismiss this trade (archived, not deleted)?')) return;
+  await fetch(`/api/swing/trades/${id}/update`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({status: 'dismissed'}),
+  });
+  location.reload();
+}
+
+async function deleteTrade(id) {
+  if (!confirm('Delete this trade record permanently?')) return;
+  await fetch(`/api/swing/trades/${id}/delete`, {method: 'POST'});
+  location.reload();
+}
+
+async function refreshPremium(id, btn) {
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = '…';
+  try {
+    const r = await fetch(`/api/swing/trades/${id}/refresh-premium`, {method: 'POST'});
+    const d = await r.json();
+    if (r.ok && d.trade) {
+      const cell = document.querySelector(`.premium-current-${id}`);
+      const cur = d.trade.current_premium;
+      const atAdd = d.trade.premium_at_add;
+      if (cell && cur != null) {
+        const cls = (atAdd && cur > atAdd) ? 'bull' : (atAdd && cur < atAdd) ? 'bear' : '';
+        const pct = atAdd ? ` <span class="muted" style="font-size:10px;">(${((cur-atAdd)/atAdd*100).toFixed(1)}%)</span>` : '';
+        cell.innerHTML = `<span class="${cls}">$${cur.toFixed(2)}</span>${pct}`;
+      }
+      btn.textContent = '✓';
+      setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1200);
+    } else {
+      btn.textContent = '✗';
+      setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500);
+    }
+  } catch (e) {
+    btn.textContent = '✗';
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 1500);
+  }
+}
+
+async function refreshAllPremiums(btn) {
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '↻ Refreshing…';
+  try {
+    const r = await fetch('/api/swing/trades/refresh-all', {method: 'POST'});
+    const d = await r.json();
+    btn.textContent = `✓ ${d.refreshed}/${d.total} refreshed`;
+    setTimeout(() => location.reload(), 800);
+  } catch (e) {
+    btn.textContent = '✗ failed';
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 2000);
+  }
+}
+
+async function saveNotes(id, text) {
+  try {
+    await fetch(`/api/swing/trades/${id}/update`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({notes: text}),
+    });
+  } catch (e) { /* fine */ }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    closeChartModal();
+    closeEntryModal();
+    closeCloseModal();
+  }
+});
+
+// ====================================================================
+// Chart rendering (mini + popout) — shared logic with /swing
+// ====================================================================
+async function renderMiniChart(container) {
+  const ticker = container.getAttribute('data-ticker');
+  if (container.dataset.rendered === '1') return;
+  container.dataset.rendered = '1';
+  try {
+    const r = await fetch(`/api/swing/chart/${ticker}`);
+    const d = await r.json();
+    if (!d.candles || !d.candles.length) {
+      container.innerHTML = '<div class="trade-chart-loading muted">No bars</div>';
+      return;
+    }
+    container.innerHTML = '<div class="swing-chart-expand">⤢</div>';
+    const chart = LightweightCharts.createChart(container, {
+      autoSize: true,
+      layout: { background: { color: '#0a0e1a' }, textColor: '#94a3b8', fontSize: 10 },
+      grid: { vertLines: { color: 'rgba(148,163,184,0.05)' }, horzLines: { color: 'rgba(148,163,184,0.05)' } },
+      rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)' },
+      timeScale: { borderColor: 'rgba(148,163,184,0.15)', timeVisible: true, secondsVisible: false,
+                   fixLeftEdge: true, fixRightEdge: true, lockVisibleTimeRangeOnResize: true },
+      handleScroll: false, handleScale: false,
+      crosshair: { mode: 1 },
+    });
+    const candles = chart.addCandlestickSeries({
+      upColor: '#22c55e', downColor: '#ef4444',
+      borderUpColor: '#22c55e', borderDownColor: '#ef4444',
+      wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+    });
+    candles.setData(d.candles);
+    if (d.ema21 && d.ema21.length) {
+      const ema = chart.addLineSeries({ color: '#4ade80', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      ema.setData(d.ema21);
+    }
+    const lv = d.levels || {};
+    const targetColor = lv.direction === 'bearish' ? '#ef4444' : '#22c55e';
+    function addLine(price, color, title, dashed) {
+      if (price == null) return;
+      candles.createPriceLine({ price, color, lineWidth: 1,
+        lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+        axisLabelVisible: true, title });
+    }
+    addLine(lv.entry_low, '#a78bfa', 'entry');
+    addLine(lv.entry_high, '#a78bfa', '', true);
+    addLine(lv.target_1, targetColor, 'T1');
+    addLine(lv.target_2, targetColor, 'T2');
+    addLine(lv.stop, '#f87171', 'stop');
+    chart.timeScale().fitContent();
+  } catch (e) {
+    container.innerHTML = `<div class="trade-chart-loading muted">Error: ${e}</div>`;
+  }
+}
+
+let _modalChart = null;
+let _modalResizeObs = null;
+async function openChartModal(ticker) {
+  const modal = document.getElementById('chart-modal');
+  const body = document.getElementById('chart-modal-body');
+  document.getElementById('chart-modal-ticker').textContent = ticker;
+  document.getElementById('chart-modal-meta').textContent = '1H · last ~45 days';
+  body.innerHTML = '<div class="muted" style="padding:24px; text-align:center;">Loading…</div>';
+  modal.classList.add('open');
+  try {
+    const r = await fetch(`/api/swing/chart/${ticker}`);
+    const d = await r.json();
+    if (!d.candles || !d.candles.length) {
+      body.innerHTML = '<div class="muted" style="padding:24px;">No bars available.</div>';
+      return;
+    }
+    body.innerHTML = '';
+    const chart = LightweightCharts.createChart(body, {
+      autoSize: true,
+      layout: { background: { color: '#0a0e1a' }, textColor: '#cbd5e1', fontSize: 12 },
+      grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
+      rightPriceScale: { borderColor: 'rgba(148,163,184,0.2)' },
+      timeScale: { borderColor: 'rgba(148,163,184,0.2)', timeVisible: true, secondsVisible: false },
+      crosshair: { mode: 1 },
+    });
+    const candles = chart.addCandlestickSeries({
+      upColor: '#22c55e', downColor: '#ef4444',
+      borderUpColor: '#22c55e', borderDownColor: '#ef4444',
+      wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+    });
+    candles.setData(d.candles);
+    if (d.ema21 && d.ema21.length) {
+      const ema = chart.addLineSeries({ color: '#4ade80', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      ema.setData(d.ema21);
+    }
+    const lv = d.levels || {};
+    const targetColor = lv.direction === 'bearish' ? '#ef4444' : '#22c55e';
+    function addLine(price, color, title, dashed) {
+      if (price == null) return;
+      candles.createPriceLine({ price, color, lineWidth: 2,
+        lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+        axisLabelVisible: true, title });
+    }
+    addLine(lv.entry_low, '#a78bfa', 'entry low');
+    addLine(lv.entry_high, '#a78bfa', 'entry high', true);
+    addLine(lv.target_1, targetColor, 'T1');
+    addLine(lv.target_2, targetColor, 'T2');
+    addLine(lv.stop, '#f87171', 'stop');
+    if (lv.setup) {
+      document.getElementById('chart-modal-meta').textContent =
+        `${lv.direction || ''} ${lv.setup.replace(/_/g, ' ')} · conf ${Math.round(lv.confidence || 0)} · 1H · last ~45 days`;
+    }
+    chart.timeScale().fitContent();
+    _modalChart = chart;   // autoSize handles resize internally
+  } catch (e) {
+    body.innerHTML = `<div class="muted" style="padding:24px;">Error: ${e}</div>`;
+  }
+}
+function closeChartModal(event) {
+  if (event && event.target.id !== 'chart-modal' && event.type !== 'click') return;
+  const modal = document.getElementById('chart-modal');
+  modal.classList.remove('open');
+  if (_modalResizeObs) { _modalResizeObs.disconnect(); _modalResizeObs = null; }
+  if (_modalChart) { try { _modalChart.remove(); } catch (e) {} _modalChart = null; }
+}
+
+(function lazyChartLoader() {
+  const charts = document.querySelectorAll('.trade-chart');
+  if (!charts.length || typeof LightweightCharts === 'undefined') return;
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting) { renderMiniChart(e.target); io.unobserve(e.target); }
+    }
+  }, { rootMargin: '200px' });
+  charts.forEach(c => io.observe(c));
+})();
+</script>
+
+{% endblock %}

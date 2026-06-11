@@ -1,0 +1,71 @@
+{% extends "public_base.html" %}
+{% block title %}Today — Mimir{% endblock %}
+{% block content %}
+
+<h2 style="margin-bottom: 4px;">★ Today</h2>
+<div class="muted" style="font-size: 12px; margin-bottom: 18px;">
+  PROVEN-edge setups firing now (top), and what's gathering evidence (below).
+</div>
+
+{% if proven_now %}
+<div class="public-card" style="border-left: 3px solid #78e68c;">
+  <div style="font-weight: 700; margin-bottom: 10px;">
+    <span class="pill pill-proven">PROVEN</span> &nbsp; Firing right now
+  </div>
+  {% for s in proven_now %}
+  <div style="display:flex; gap:14px; align-items:center; padding:8px 0; border-bottom: 1px solid rgba(255,255,255,0.04); font-size: 13px;">
+    <span style="font-weight: 700; min-width: 60px;">{{ s.ticker }}</span>
+    {% if s.direction == 'bullish' %}<span class="pill pill-bull">▲ BULL</span>{% else %}<span class="pill pill-bear">▼ BEAR</span>{% endif %}
+    <span>{{ s.setup_type.replace('_',' ') }}</span>
+    <span class="muted">conf {{ s.confidence|round(0)|int }}</span>
+    <span class="muted">expectancy {{ "%.2f"|format(s.edge_expectancy) }}</span>
+    <span class="muted">n={{ s.edge_n }}</span>
+    <span class="muted" style="margin-left:auto; font-size:11px;">spot ${{ "%.2f"|format(s.spot or 0) }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="public-card">
+  <div class="muted" style="font-size: 13px;">
+    No PROVEN-edge setups firing right now. That's normal — proven setups are rare by design.
+    Check <a href="{{ url_for('public_edge') }}" style="color: var(--accent);">Edge</a> to see what's
+    being tracked, or <a href="{{ url_for('public_swing') }}" style="color: var(--accent);">Swing</a> for
+    multi-week ideas.
+  </div>
+</div>
+{% endif %}
+
+{% if watch_now %}
+<div class="public-card" style="margin-top: 16px; border-left: 3px solid #e0a52b;">
+  <div style="font-weight: 700; margin-bottom: 10px;">
+    <span class="pill pill-watch">WATCH</span> &nbsp; Gathering evidence (not yet proven)
+  </div>
+  {% for s in watch_now[:12] %}
+  <div style="display:flex; gap:14px; align-items:center; padding:6px 0; font-size: 12px; opacity: 0.85;">
+    <span style="font-weight: 700; min-width: 60px;">{{ s.ticker }}</span>
+    {% if s.direction == 'bullish' %}<span class="pill pill-bull">▲</span>{% else %}<span class="pill pill-bear">▼</span>{% endif %}
+    <span>{{ s.setup_type.replace('_',' ') }}</span>
+    <span class="muted">conf {{ s.confidence|round(0)|int }}</span>
+    <span class="muted" style="margin-left:auto;">n={{ s.edge_n }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="public-card" style="margin-top: 16px;">
+  <div style="font-weight: 700; margin-bottom: 8px; font-size: 13px;">Watchlist context</div>
+  <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+    {% for t in ticker_context %}
+    <span style="display:inline-flex; gap:6px; align-items:center; padding:4px 9px;
+                 background: {% if t.regime == 'positive' %}rgba(120,230,140,0.07){% else %}rgba(255,100,100,0.07){% endif %};
+                 border: 1px solid {% if t.regime == 'positive' %}rgba(120,230,140,0.2){% else %}rgba(255,100,100,0.2){% endif %};
+                 border-radius: 14px; font-size: 11px;">
+      <strong>{{ t.ticker }}</strong>
+      <span class="muted">${{ "%.2f"|format(t.spot or 0) }}</span>
+      <span class="muted">{{ t.total_net_gex_fmt }}</span>
+    </span>
+    {% endfor %}
+  </div>
+</div>
+
+{% endblock %}

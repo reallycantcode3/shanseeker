@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Tickers — Mimir{% endblock %}
+{% block content %}
+
+<h1>📋 Manage tickers <span class="muted" style="font-size:13px; font-weight:400;">— add your daily picks on top of the base watchlist</span></h1>
+
+<div class="panel" style="margin-top:14px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <strong>Date:</strong> {{ date_str }}
+      &nbsp;<span class="muted" style="font-size:12px;">(collector re-reads the watchlist every cycle — additions take effect within ~38s)</span>
+    </div>
+    <form method="get" action="{{ url_for('tickers_page') }}" style="display:flex; gap:6px;">
+      <input type="date" name="date" value="{{ date_str }}" class="form-input" style="font-size:12px; padding:4px 8px;">
+      <button type="submit" class="btn-scan" style="padding:4px 10px; font-size:12px;">View</button>
+    </form>
+  </div>
+</div>
+
+<div class="panel" style="margin-top:12px;">
+  <div style="font-weight:700; margin-bottom:8px;">➕ Add tickers</div>
+  <form id="add-form" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+    <input id="add-tickers" type="text" placeholder="AMD, INTC, SMCI ..." class="form-input"
+           style="flex:1; min-width:220px; padding:8px; font-size:14px;
+                  background:rgba(255,255,255,0.05); color:var(--text);
+                  border:1px solid var(--border); border-radius:6px;">
+    <input id="add-note" type="text" placeholder="optional reason / context" class="form-input"
+           style="flex:1; min-width:180px; padding:8px; font-size:12px;
+                  background:rgba(255,255,255,0.03); color:var(--muted);
+                  border:1px solid var(--border); border-radius:6px;">
+    <input type="hidden" id="add-date" value="{{ date_str }}">
+    <button type="button" id="add-btn" class="btn-scan" style="padding:8px 18px;">Add</button>
+  </form>
+  <div class="muted" style="font-size:11px; margin-top:6px;">
+    Comma or space separated. Adds to today's runtime watchlist on top of base/scan picks.
+  </div>
+</div>
+
+<div class="panel" style="margin-top:12px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+    <div style="font-weight:700;">📝 Manual picks for {{ date_str }} <span class="muted" style="font-size:12px;">({{ manual|length }})</span></div>
+    {% if manual %}
+    <button type="button" id="clear-btn" class="btn-scan" style="padding:4px 10px; font-size:11px; background:rgba(255,100,100,0.1); border-color:rgba(255,100,100,0.4); color:#ff8080;">Clear all</button>
+    {% endif %}
+  </div>
+  {% if not manual %}
+    <div class="muted" style="font-size:13px;">No manual picks yet. Add some above.</div>
+  {% else %}
+    <div style="display:flex; flex-direction:column; gap:6px;">
+      {% for m in manual %}
+      <div style="display:flex; align-items:center; gap:10px; padding:6px 10px; background:rgba(255,255,255,0.03); border-radius:6px;">
+        <strong style="min-width:60px; color:var(--accent);">{{ m.ticker }}</strong>
+        {% if m.note %}<span class="muted" style="font-size:12px; flex:1;">{{ m.note }}</span>{% else %}<span style="flex:1;"></span>{% endif %}
+        <span class="muted" style="font-size:11px;">added {{ m.added_at | datetime_local }}</span>
+        <button type="button" class="remove-btn" data-ticker="{{ m.ticker }}"
+                style="padding:3px 8px; font-size:11px; background:rgba(255,255,255,0.05); border:1px solid var(--border); border-radius:4px; cursor:pointer; color:var(--muted);">✕</button>
+      </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>
+
+<div class="panel" style="margin-top:12px;">
+  <div style="font-weight:700; margin-bottom:8px;">🎯 Effective runtime watchlist ({{ runtime|length }})</div>
+  <div class="muted" style="font-size:11px; margin-bottom:8px;">
+    This is what the collector is polling right now. Base/scan picks + your manual additions, deduped.
+  </div>
+  <div style="display:flex; flex-wrap:wrap; gap:6px;">
+    {% for t in runtime %}
+    <span style="padding:4px 10px; background:{% if t in manual|map(attribute='ticker')|list %}rgba(120,230,140,0.10){% else %}rgba(255,255,255,0.04){% endif %};
+                 border:1px solid {% if t in manual|map(attribute='ticker')|list %}rgba(120,230,140,0.4){% else %}var(--border){% endif %};
+                 border-radius:14px; font-size:12px; font-weight:600;
+                 color:{% if t in manual|map(attribute='ticker')|list %}var(--accent){% else %}var(--text){% endif %};">
+      {{ t }}{% if t in manual|map(attribute='ticker')|list %} <span style="font-size:9px; opacity:0.7;">manual</span>{% endif %}
+    </span>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="panel" style="margin-top:12px;">
+  <div class="muted" style="font-size:11px;">
+    <strong>Base watchlist</strong> ({{ base|length }}, from config.py — fallback when no scan):
+    {{ base|join(', ') }}
+  </div>
+</div>
+
+<script>
+const dateStr = "{{ date_str }}";
+
+document.getElementById('add-btn').addEventListener('click', async () => {
+  const tickers = document.getElementById('add-tickers').value.trim();
+  const note = document.getElementById('add-note').value.trim();
+  if (!tickers) return;
+  const r = await fetch('/api/tickers/add', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({tickers, note: note || null, date: dateStr})
+  });
+  if (r.ok) {
+    window.location.reload();
+  } else {
+    alert('Add failed: ' + r.status);
+  }
+});
+
+document.getElementById('add-tickers').addEventListener('keydown', e => {
+  if (e.key === 'Enter') document.getElementById('add-btn').click();
+});
+
+document.querySelectorAll('.remove-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const ticker = btn.dataset.ticker;
+    const r = await fetch('/api/tickers/remove', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ticker, date: dateStr})
+    });
+    if (r.ok) window.location.reload();
+  });
+});
+
+const clearBtn = document.getElementById('clear-btn');
+if (clearBtn) {
+  clearBtn.addEventListener('click', async () => {
+    if (!confirm('Clear ALL manual picks for ' + dateStr + '?')) return;
+    const r = await fetch('/api/tickers/clear', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({date: dateStr})
+    });
+    if (r.ok) window.location.reload();
+  });
+}
+</script>
+
+{% endblock %}

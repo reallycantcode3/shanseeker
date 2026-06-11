@@ -1,0 +1,1235 @@
+{% extends "base.html" %}
+{% block title %}Swing Scanner — Mimir{% endblock %}
+{% block content %}
+
+{% set SETUP_LABELS = {
+  'disp_break_d': 'displacement break (daily)',
+  'disp_coil_d':  'displacement coiling (daily)',
+  'disp_break_w': 'displacement break (weekly)',
+  'disp_coil_w':  'displacement coiling (weekly)',
+  'confl_break':  'confluence breakout',
+  'confl_coil':   'confluence coiling'
+} %}
+
+<h1>Swing Scanner <span class="muted" style="font-size:13px; font-weight:400;">— 1-4 week setups · after-hours scan · 194-name universe</span></h1>
+
+{# ── Managed-trade alerts — top of the page, only renders when there's action #}
+{% if managed_alerts %}
+<div class="panel managed-alerts-panel">
+  <div class="managed-alerts-h">
+    🔔 Swing-trade alerts
+    <span class="muted small">· {{ managed_alerts|length }} action item{{ 's' if managed_alerts|length != 1 else '' }} on {{ managed_trades|length }} managed swing trade{{ 's' if managed_trades|length != 1 else '' }}</span>
+  </div>
+  <div class="managed-alerts-list">
+    {% for a in managed_alerts %}
+    <div class="managed-alert managed-alert-{{ a.event }}">
+      <span class="managed-alert-event">
+        {% if a.event == 'STOP_HIT' %}🛑 STOP HIT
+        {% elif a.event == 'T2_HIT' %}🎯 T2 HIT
+        {% elif a.event == 'T1_HIT' %}🎯 T1 HIT
+        {% elif a.event == 'ENTRY_WINDOW' %}🟢 ENTRY WINDOW
+        {% elif a.event == 'EARNINGS_CLOSE' %}📅 EARNINGS NEAR
+        {% endif %}
+      </span>
+      <a class="managed-alert-ticker" href="/ticker/{{ a.ticker }}">{{ a.ticker }}</a>
+      <span class="muted small">{{ a.setup.replace('_',' ') }} · {{ a.direction }}</span>
+      <span class="managed-alert-reason">{{ a.reason }}</span>
+      <span class="managed-alert-status">
+        {% if a.status == 'watching' %}<span class="muted small">watching</span>
+        {% elif a.status == 'entered' %}<span class="bull small">entered</span>{% endif %}
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if data_fallback %}
+<div class="panel" style="margin-bottom:14px; border-left:3px solid #38bdf8; background:rgba(56,189,248,0.06);">
+  <strong style="color:#38bdf8;">ℹ Backup data feed active</strong>
+  <span class="muted" style="font-size:12px;">— InsightSentry quota is exhausted (resets 2026-06-23). Daily/hourly bars + charts are being served from the free yfinance fallback so the swing layer keeps working. GEX (Bullflow) is unaffected.</span>
+</div>
+{% endif %}
+
+<div class="panel" style="margin-bottom:14px;">
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
+    <div style="flex:1; min-width:280px;">
+      <div style="font-size:13px;">
+        <strong>Scoring (max 115):</strong>
+        <span class="muted">trend quality (25) · setup pattern (25) · 5d flow (20) · long-dated GEX (20) · RS vs SPY (15) · IV cheapness (10)</span>
+      </div>
+      <div class="muted" style="font-size:11px; margin-top:4px;">
+        Setups: <strong>pullback_to_ma</strong> · <strong>base_breakout</strong> · <strong>oversold_bounce</strong> · <strong>trend_continuation</strong> · <strong>reversal_divergence</strong> · <strong>gamma_squeeze_extended</strong> · <strong>displacement</strong> (ICT: a strong candle breaks structure + leaves an FVG, price bases at the zone gathering liquidity, then breaks out — <em>coiling</em> = watch, <em>break</em> = trigger; daily &amp; weekly) · <strong>confluence breakout</strong> (a trend pulls back in a falling wedge/bull-flag into a STACK of supports — EMA cloud, anchored VWAP, prior shelf, 50SMA — then breaks the pullback trendline on volume; <em>confl_coil</em> = watch, <em>confl_break</em> = trigger). GEX is filtered to the 14-30 DTE window — different magnets than the day-trade scanner.
+      </div>
+      <div class="muted" style="font-size:11px; margin-top:6px;">
+        <strong>Best window:</strong> after 4 PM ET (cash close — final positioning + complete daily bar). Takes ~5-7 min. Output goes to <code>/swing</code> table; ticker pages show a swing setup card when this scan has data.
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <button id="run-majors-btn" onclick="runScan(true)" class="btn-scan btn-majors">⚡ Quick Scan (majors · 1-2wk)</button>
+      <button id="run-scan-btn" onclick="runScan(false)" class="btn-scan">▶ Full Swing Scan</button>
+      <span style="width:1px; height:22px; background:rgba(148,163,184,0.25);"></span>
+      <input id="ticker-scan-input" type="text" placeholder="Scan any ticker (e.g. RL)"
+             maxlength="6" autocomplete="off"
+             onkeydown="if(event.key==='Enter')scanTicker();"
+             style="padding:6px 10px; border-radius:6px; border:1px solid rgba(148,163,184,0.25);
+                    background:#0a0e1a; color:#e2e8f0; font-size:12px; width:170px; text-transform:uppercase;">
+      <button id="ticker-scan-btn" onclick="scanTicker()" class="btn-scan">🔎 Scan ticker</button>
+    </div>
+  </div>
+
+  <div id="ticker-scan-result" style="margin-top:14px; display:none;"></div>
+
+  <div id="scan-progress" style="margin-top:14px; display:none;">
+    <div class="progress-bar-wrap">
+      <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%;"></div>
+      <div class="progress-bar-text">
+        <span id="progress-pct">0%</span>
+        <span id="progress-eta" class="muted"></span>
+      </div>
+    </div>
+    <div style="margin-top:6px; display:flex; justify-content:space-between; font-size:11px; gap:14px;">
+      <div>
+        <strong id="progress-phase">Starting…</strong>
+        <span class="muted" id="progress-ticker"></span>
+      </div>
+      <div class="muted">
+        <span id="progress-counter">0 / 0</span>
+        <span style="margin-left:8px;">elapsed: <span id="progress-elapsed">0s</span></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if coiling %}
+<div class="panel" style="margin-bottom:14px; border-left:3px solid #e0a52b;">
+  <div style="font-weight:700; margin-bottom:8px;">
+    🟡 Coiling at displacement <span class="muted" style="font-size:11px; font-weight:400;">— bases loaded at an FVG, gathering liquidity before the break. Watch-only until the breakout trigger fires.</span>
+  </div>
+  <div style="display:flex; flex-direction:column; gap:6px;">
+    {% for c in coiling %}
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:12px; padding:6px 8px; background:rgba(224,165,43,0.06); border-radius:6px;">
+      <a href="/ticker/{{ c.ticker }}" class="swing-ticker" style="min-width:64px;">{{ c.ticker }}</a>
+      {% if c.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %}
+      <span class="scan-mode-badge {{ 'full' if c.timeframe=='weekly' else 'majors' }}">{{ c.timeframe }}</span>
+      <span class="muted">conf {{ "%.0f"|format(c.confidence or 0) }}</span>
+      {% if c.fvg_bottom and c.fvg_top %}<span class="muted">FVG ${{ "%.2f"|format(c.fvg_bottom) }}–${{ "%.2f"|format(c.fvg_top) }}</span>{% endif %}
+      <span style="flex:1; min-width:160px; color:var(--muted);">{{ c.rationale[2] if c.rationale|length > 2 else (c.rationale[0] if c.rationale else '') }}</span>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if scan and scan.picks %}
+{% if sector_warning %}
+<div class="panel" style="margin-bottom:12px; border-left:3px solid var(--warn);">
+  <strong style="color:var(--warn);">⚠ Sector concentration:</strong>
+  <span class="muted">{{ sector_warning }} — consider diversifying.</span>
+</div>
+{% endif %}
+
+<div class="panel" style="margin-bottom:14px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+    <div>
+      <span style="font-weight:700;">Top swing setups</span>
+      <span class="muted" style="font-size:12px;"> · {{ scan.date_str }} · {{ scan.picks|length }} picks from {{ scan.universe_size }}-name universe</span>
+      {% if scan.method == 'majors_quick' %}
+      <span class="scan-mode-badge majors">⚡ majors quick-scan · 1-2 wk (7-14 DTE)</span>
+      {% else %}
+      <span class="scan-mode-badge full">full scan · 1-4 wk (14-30 DTE)</span>
+      {% endif %}
+    </div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <span class="muted" style="font-size:11px;">filter:</span>
+      <button class="dir-filter active" data-dir="all" onclick="filterDir('all', event)">All</button>
+      <button class="dir-filter" data-dir="bullish" onclick="filterDir('bullish', event)">Bullish</button>
+      <button class="dir-filter" data-dir="bearish" onclick="filterDir('bearish', event)">Bearish</button>
+    </div>
+  </div>
+</div>
+
+{# ── Outcomes summary card — per-bucket discipline grading ───────── #}
+{% if outcomes_buckets %}
+<div class="panel" style="margin-bottom:14px;">
+  <div style="font-weight:700; margin-bottom:8px;">
+    Outcomes by bucket
+    <span class="muted" style="font-size:11px; font-weight:400;">
+      · {{ outcomes_buckets|sum(attribute='n') }} graded picks over the last ~30 days
+    </span>
+  </div>
+  <table class="swing-outcomes">
+    <thead>
+      <tr><th>Setup</th><th>Dir</th><th>N</th><th>Hit T1+</th>
+          <th>Stop</th><th>Exp</th><th>avg MFE</th><th>avg MAE</th>
+          <th>Edge</th><th>Grade</th></tr>
+    </thead>
+    <tbody>
+    {% for b in outcomes_buckets %}
+      {% set eg = segments.edge_grades.get(b.setup ~ '|' ~ b.direction) if segments else None %}
+      {% set grade = eg.grade if eg else 'WATCH' %}
+      <tr>
+        <td>{{ b.setup.replace('_',' ') }}</td>
+        <td>{% if b.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %} {{ b.direction }}</td>
+        <td class="mono">{{ b.n }}</td>
+        <td class="mono">{{ "%.0f"|format(b.hit_rate * 100) }}%</td>
+        <td class="mono">{{ b.hit_stop_n }}</td>
+        <td class="mono">{{ b.expired_n }}</td>
+        <td class="mono bull">{{ "%+.2f"|format(b.avg_mfe) }}%</td>
+        <td class="mono bear">{{ "%+.2f"|format(b.avg_mae) }}%</td>
+        <td class="mono"><strong>{{ "%.2f"|format(b.edge_ratio) }}</strong></td>
+        <td><span class="edge-grade-pill grade-{{ grade }}">{{ grade }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# ── Card macro — one swing pick. Used by all three segment sections. ── #}
+{% macro swing_card(p) %}
+  <div class="swing-card seg-{{ p.segment|lower }} edge-{{ p.edge_grade }}"
+       data-direction="{{ p.direction or 'none' }}" data-ticker="{{ p.ticker }}">
+    <div class="swing-card-header">
+      <div>
+        <a href="/ticker/{{ p.ticker }}" class="swing-ticker">{{ p.ticker }}</a>
+        <span class="sector-chip">{{ p.sector or "Other" }}</span>
+        {% if p.edge_grade %}
+          <span class="edge-grade-pill grade-{{ p.edge_grade }}"
+                title="{{ p.edge_reason }}">{{ p.edge_grade }}</span>
+        {% endif %}
+        {% if p.suppressed %}
+          <span class="edge-grade-pill grade-SUPPRESSED"
+                title="From a measured negative-edge bucket — kept only so the outcome grader keeps accumulating evidence. Not an actionable pick.">👻 measure-only</span>
+        {% endif %}
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button class="watch-btn" onclick="addToWatchlist('{{ p.ticker }}', this)" {% if not p.setup %}disabled{% endif %}>+ Watch</button>
+        <div class="swing-score">
+          <strong>{{ "%.0f"|format(p.score) }}</strong><span class="muted" style="font-size:10px;"> / {{ p.score_max_total or 120 }}</span>
+        </div>
+      </div>
+    </div>
+
+    {# ── 3-pillar score bar — Structure · Volume · GEX ─────────── #}
+    {% if p.score_max_total %}
+    {% set s_struct = (p.score_trend or 0) + (p.score_setup or 0) %}
+    {% set s_struct_max = (p.score_max_trend or 0) + (p.score_max_setup or 0) %}
+    <div class="pillars-bar" title="Structure {{ '%.0f'|format(s_struct) }}/{{ s_struct_max }} · Volume {{ '%.0f'|format(p.score_flow or 0) }}/{{ p.score_max_flow }} · GEX {{ '%.0f'|format(p.score_gex or 0) }}/{{ p.score_max_gex }}">
+      <div class="pillar pillar-structure" style="flex: {{ s_struct_max }};">
+        <div class="pillar-fill" style="width: {{ (s_struct / s_struct_max * 100) if s_struct_max else 0 }}%;"></div>
+        <div class="pillar-label">structure
+          <strong>{{ "%.0f"|format(s_struct) }}/{{ s_struct_max }}</strong></div>
+      </div>
+      <div class="pillar pillar-volume" style="flex: {{ p.score_max_flow }};">
+        <div class="pillar-fill" style="width: {{ ((p.score_flow or 0) / p.score_max_flow * 100) if p.score_max_flow else 0 }}%;"></div>
+        <div class="pillar-label">volume
+          <strong>{{ "%.0f"|format(p.score_flow or 0) }}/{{ p.score_max_flow }}</strong></div>
+      </div>
+      <div class="pillar pillar-gex" style="flex: {{ p.score_max_gex }};">
+        <div class="pillar-fill" style="width: {{ ((p.score_gex or 0) / p.score_max_gex * 100) if p.score_max_gex else 0 }}%;"></div>
+        <div class="pillar-label">gex
+          <strong>{{ "%.0f"|format(p.score_gex or 0) }}/{{ p.score_max_gex }}</strong></div>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="swing-card-setup">
+      {% if p.direction == 'bullish' %}<span class="bull">▲ BULLISH</span>{% elif p.direction == 'bearish' %}<span class="bear">▼ BEARISH</span>{% else %}<span class="muted">— no setup</span>{% endif %}
+      {% if p.setup %}<span style="margin-left:6px;">{{ SETUP_LABELS.get(p.setup, p.setup.replace('_', ' ')) }}</span>{% endif %}
+      {% if p.confidence %}<span class="muted" style="margin-left:6px;">conf {{ "%.0f"|format(p.confidence) }}</span>{% endif %}
+
+      {# Earnings risk pill — BLOCK is filtered into its own bucket above,
+         WARN shows here so 8-21 day events stay visible. #}
+      {% if p.earnings_risk and p.earnings_risk.level == 'WARN' %}
+        <span class="earnings-pill earnings-WARN" title="{{ p.earnings_risk.reason }}">
+          📅 {{ p.earnings_days }}d
+        </span>
+      {% elif p.earnings_in_window and p.earnings_days %}
+        <span class="muted small" title="Earnings in {{ p.earnings_days }} days (outside warn window)">
+          📅 {{ p.earnings_days }}d
+        </span>
+      {% endif %}
+
+      {# Day-trade GEX confluence chip — STRONG / AGREES / NEUTRAL / CONFLICTS #}
+      {% if p.confluence %}
+        <span class="confl-pill confl-{{ p.confluence.level }}"
+              title="{{ p.confluence.reason }}">
+          {% if p.confluence.level == 'STRONG' %}🟢 confluence
+          {% elif p.confluence.level == 'AGREES' %}🔵 day-trade agrees
+          {% elif p.confluence.level == 'CONFLICTS' %}🔴 day-trade conflicts
+          {% endif %}
+        </span>
+      {% endif %}
+
+      {% if p.prior_calls and p.prior_calls > 0 %}
+        <span class="seg-badge" title="Called on {{ p.prior_calls }} prior scans, first on {{ p.first_called_date }}">
+          {{ p.prior_calls }}× repeat
+        </span>
+      {% endif %}
+      {% if p.drift_pct is not none %}
+        <span class="muted small" title="Drift from entry midpoint (sign relative to direction)">
+          drift {{ "%+.1f"|format(p.drift_pct) }}%
+        </span>
+      {% endif %}
+    </div>
+
+    {% if p.trade %}
+    <div class="swing-trade-card">
+      <div style="font-weight:700; font-size:13px;">
+        {{ p.trade.action }} ${{ "%.2f"|format(p.trade.strike) }} {{ p.trade.dte }}d
+        <span class="muted" style="font-weight:400; font-size:11px;">· {{ p.trade.moneyness }} {{ p.trade.delta_band }}</span>
+      </div>
+      <div class="muted" style="font-size:11px; margin-top:2px;">{{ p.trade.rationale }} · hold {{ p.trade.hold_horizon }}</div>
+    </div>
+    {% endif %}
+
+    <div class="swing-chart" data-ticker="{{ p.ticker }}" onclick="openChartModal('{{ p.ticker }}')" title="Click to expand">
+      <div class="swing-chart-loading muted">Loading chart…</div>
+      <div class="swing-chart-expand">⤢</div>
+    </div>
+
+    <table class="swing-levels">
+      <tr><td>Spot</td><td>${{ "%.2f"|format(p.close) if p.close else "—" }}</td></tr>
+      {% if p.entry_low and p.entry_high %}
+      <tr><td>Entry zone</td><td>${{ "%.2f"|format(p.entry_low) }} – ${{ "%.2f"|format(p.entry_high) }}</td></tr>
+      {% endif %}
+      {% if p.target_1 %}<tr><td>Target 1</td><td class="{% if p.direction == 'bullish' %}bull{% else %}bear{% endif %}">${{ "%.2f"|format(p.target_1) }}</td></tr>{% endif %}
+      {% if p.target_2 %}<tr><td>Target 2</td><td class="{% if p.direction == 'bullish' %}bull{% else %}bear{% endif %}">${{ "%.2f"|format(p.target_2) }}</td></tr>{% endif %}
+      {% if p.stop %}<tr><td>Stop</td><td class="muted">${{ "%.2f"|format(p.stop) }}</td></tr>{% endif %}
+      {% if p.rr %}<tr><td>R:R</td><td>{{ "%.1f"|format(p.rr) }}</td></tr>{% endif %}
+      {% if p.regime %}<tr><td>GEX regime</td><td class="muted">{{ p.regime }}</td></tr>{% endif %}
+    </table>
+
+    {% if p.reasons %}
+    <div class="swing-reasons">
+      {% for r in p.reasons[:4] %}<div>• {{ r }}</div>{% endfor %}
+    </div>
+    {% endif %}
+  </div>
+{% endmacro %}
+
+{# ── Three sections: NEW · STILL_ACTIVE · STALE ─────────────────── #}
+{% if segments %}
+
+{% if segments.new %}
+<div class="seg-section seg-section-new">
+  <div class="seg-section-h">
+    🟢 New today · <span class="muted">{{ segments.counts.new }} picks</span>
+    <span class="muted small" style="margin-left:8px;">first appearance in last {{ 7 }} days</span>
+  </div>
+  <div class="swing-grid">
+    {% for p in segments.new %}{{ swing_card(p) }}{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if segments.still_active %}
+<div class="seg-section seg-section-still">
+  <div class="seg-section-h">
+    🟡 Still active · <span class="muted">{{ segments.counts.still }} picks</span>
+    <span class="muted small" style="margin-left:8px;">repeated calls, price still inside entry zone</span>
+  </div>
+  <div class="swing-grid">
+    {% for p in segments.still_active %}{{ swing_card(p) }}{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if segments.stale %}
+<div class="seg-section seg-section-stale">
+  <div class="seg-section-h">
+    ⚫ Stale / missed window · <span class="muted">{{ segments.counts.stale }} picks</span>
+    <span class="muted small" style="margin-left:8px;">price ran past entry zone by &gt;2%</span>
+  </div>
+  <div class="swing-grid">
+    {% for p in segments.stale %}{{ swing_card(p) }}{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if segments.earnings_blocked %}
+<details class="seg-section seg-section-blocked">
+  <summary class="seg-section-h" style="cursor:pointer;">
+    📅 Hidden — earnings within 7 days
+    <span class="muted">· {{ segments.earnings_blocked|length }} picks</span>
+    <span class="muted small" style="margin-left:8px;">expand to view</span>
+  </summary>
+  <div class="swing-grid" style="margin-top:10px;">
+    {% for p in segments.earnings_blocked %}{{ swing_card(p) }}{% endfor %}
+  </div>
+</details>
+{% endif %}
+
+{% endif %}
+
+{# ── Setup-diversity audit — why does base_breakout dominate? ───── #}
+{% if diversity %}
+<details class="panel" style="margin-top:14px;">
+  <summary style="cursor:pointer; font-weight:700; font-size:13px;">
+    📊 Setup diversity audit
+    <span class="muted" style="font-weight:400; font-size:11px;">
+      · which detectors fire most + their avg quality
+    </span>
+  </summary>
+  <table class="swing-outcomes" style="margin-top:10px;">
+    <thead>
+      <tr><th>Setup</th><th>Dir</th><th>N</th><th>Share</th>
+          <th>avg conf</th><th>avg score</th></tr>
+    </thead>
+    <tbody>
+    {% for d in diversity %}
+      <tr>
+        <td>{{ d.setup.replace('_',' ') }}</td>
+        <td>{% if d.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %} {{ d.direction }}</td>
+        <td class="mono">{{ d.n }}</td>
+        <td class="mono">
+          {{ "%.1f"|format(d.share_pct) }}%
+          {% if d.share_pct > 40 %}<span class="muted small">⚠ heavy</span>{% endif %}
+        </td>
+        <td class="mono">{{ "%.1f"|format(d.avg_conf) }}</td>
+        <td class="mono">{{ "%.1f"|format(d.avg_score) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="muted small" style="margin-top:8px;">
+    Skew is partly market-structure (bases form more often than confluence
+    breakouts) and partly threshold design. Cross-reference the
+    <strong>Outcomes by bucket</strong> table above — if a dominant setup is
+    also winning the edge gate, the concentration is fine.
+  </div>
+</details>
+{% endif %}
+
+{% if sector_dist %}
+<div class="panel" style="margin-top:14px;">
+  <div style="font-size:12px; margin-bottom:6px;"><strong>Sector breakdown</strong></div>
+  <div style="display:flex; flex-wrap:wrap; gap:6px;">
+    {% for sect, count in sector_dist.items() | sort(attribute='1', reverse=True) %}
+    <span class="sector-chip">{{ sect }}: {{ count }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% else %}
+<div class="panel">
+  <p class="muted" style="margin:0;">No swing scans yet. Click <strong>Run Swing Scan</strong> — best after 4 PM ET when the daily bar closes. Takes ~5-7 min.</p>
+</div>
+{% endif %}
+
+<!-- Popout chart modal -->
+<div id="chart-modal" class="chart-modal" onclick="closeChartModal(event)">
+  <div class="chart-modal-inner" onclick="event.stopPropagation()">
+    <div class="chart-modal-header">
+      <div>
+        <strong id="chart-modal-ticker"></strong>
+        <span class="muted" id="chart-modal-meta" style="font-size:11px; margin-left:8px;"></span>
+      </div>
+      <button class="chart-modal-close" onclick="closeChartModal()">✕</button>
+    </div>
+    <div id="chart-modal-body"></div>
+  </div>
+</div>
+
+<details class="panel" style="margin-top:14px;">
+  <summary style="cursor:pointer; font-weight:700; font-size:13px;">⏰ Auto-schedule the swing scan (4:30 PM ET daily)</summary>
+  <div class="muted" style="font-size:12px; margin-top:8px; line-height:1.55;">
+    <p style="margin:6px 0;">Want this to run automatically at 4:30 PM ET (right after the daily bar closes)? Use Windows Task Scheduler:</p>
+    <ol style="margin:4px 0 8px 18px;">
+      <li>Open <strong>Task Scheduler</strong> → <em>Create Basic Task</em></li>
+      <li>Trigger: Daily, 4:30 PM, recur every 1 day (weekdays only if you prefer)</li>
+      <li>Action: <em>Start a program</em></li>
+      <li>Program: <code>python.exe</code></li>
+      <li>Arguments: <code>swing_scan_cli.py</code></li>
+      <li>Start in: <code>C:\Users\Shan\Desktop\Claude Projects\ShanSeeker</code></li>
+    </ol>
+    <p style="margin:6px 0;">Alternative — one-line PowerShell to register the task:</p>
+    <pre style="background:var(--panel-2); padding:8px; border-radius:4px; font-size:11px; overflow:auto; margin:4px 0;">schtasks /Create /SC DAILY /ST 16:30 /TN "Mimir Swing Scan" /TR "python C:\Users\Shan\Desktop\Claude Projects\ShanSeeker\swing_scan_cli.py"</pre>
+    <p style="margin:6px 0;"><strong>Note:</strong> Bullflow's netgex API is rate-limited to 1 req/5s per key. Don't schedule this and the premarket scan to overlap.</p>
+  </div>
+</details>
+
+<style>
+/* ─── Outcomes summary table + edge-grade pills (2026-06-08) ─── */
+.swing-outcomes { width:100%; border-collapse:collapse; font-size:12px; }
+.swing-outcomes th {
+  text-align:left; padding:6px 9px; color: var(--muted);
+  font-size:10px; text-transform:uppercase; letter-spacing:0.5px;
+  border-bottom: 1px solid var(--border);
+}
+.swing-outcomes td {
+  padding:6px 9px; border-bottom: 1px solid var(--border-soft);
+}
+.swing-outcomes tr:hover td { background: var(--panel-2); }
+.swing-outcomes .mono { font-variant-numeric: tabular-nums; }
+
+.edge-grade-pill {
+  display:inline-block; padding:1px 7px;
+  font-size:9.5px; font-weight:800; letter-spacing:0.5px;
+  border-radius:9px;
+}
+.edge-grade-pill.grade-PROVEN     {
+  background: rgba(34,197,94,0.18);  color: var(--bull);
+  border: 1px solid rgba(34,197,94,0.40);
+}
+.edge-grade-pill.grade-WATCH      {
+  background: rgba(245,158,11,0.10); color: var(--warn);
+  border: 1px solid rgba(245,158,11,0.30);
+}
+.edge-grade-pill.grade-SUPPRESSED {
+  background: rgba(239,68,68,0.10);  color: var(--bear);
+  border: 1px solid rgba(239,68,68,0.30);
+}
+
+/* ─── Segmented sections — NEW / STILL_ACTIVE / STALE ─── */
+.seg-section { margin: 18px 0; }
+.seg-section-h {
+  font-size: 13px; font-weight: 800; letter-spacing: 0.3px;
+  margin: 0 0 10px; padding: 6px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.seg-section-stale { opacity: 0.62; }
+.seg-section-stale .swing-card { background: var(--panel-2); }
+
+/* Cards in suppressed-edge buckets dim out — keep visible for awareness
+   but visually demoted so the eye skips them. */
+.swing-card.edge-SUPPRESSED { opacity: 0.55; }
+.swing-card.edge-PROVEN     { border-left: 3px solid var(--bull); }
+
+/* Segment badge — "3× repeat" under the card setup line */
+.seg-badge {
+  display: inline-block; padding: 0 6px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.3px;
+  background: rgba(76,175,239,0.10); color: var(--accent);
+  border: 1px solid rgba(76,175,239,0.25); border-radius: 9px;
+  margin-left: 4px;
+}
+
+/* Managed-trade alerts panel — top of the page, actionable */
+.managed-alerts-panel {
+  margin-bottom: 14px;
+  border-left: 3px solid var(--warn);
+  background: rgba(245,158,11,0.06);
+}
+.managed-alerts-h {
+  font-weight: 800; font-size: 13px; letter-spacing: 0.3px;
+  margin-bottom: 10px;
+}
+.managed-alerts-list { display: flex; flex-direction: column; gap: 6px; }
+.managed-alert {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 8px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--muted);
+  border-radius: 5px;
+  font-size: 12.5px;
+}
+.managed-alert-STOP_HIT       { border-left-color: var(--bear); }
+.managed-alert-T2_HIT         { border-left-color: var(--bull); background: rgba(34,197,94,0.04); }
+.managed-alert-T1_HIT         { border-left-color: var(--bull); }
+.managed-alert-ENTRY_WINDOW   { border-left-color: var(--accent); }
+.managed-alert-EARNINGS_CLOSE { border-left-color: var(--warn); }
+.managed-alert-event {
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.4px;
+  min-width: 130px;
+}
+.managed-alert-STOP_HIT       .managed-alert-event { color: var(--bear); }
+.managed-alert-T2_HIT         .managed-alert-event { color: var(--bull); }
+.managed-alert-T1_HIT         .managed-alert-event { color: var(--bull); }
+.managed-alert-ENTRY_WINDOW   .managed-alert-event { color: var(--accent); }
+.managed-alert-EARNINGS_CLOSE .managed-alert-event { color: var(--warn); }
+.managed-alert-ticker {
+  font-weight: 800; font-size: 13.5px; color: var(--text);
+  text-decoration: none; min-width: 50px;
+}
+.managed-alert-ticker:hover { color: var(--accent); }
+.managed-alert-reason { color: var(--text-soft); flex: 1; }
+.managed-alert-status { margin-left: auto; }
+
+/* 3-pillar score bar — Structure · Volume · GEX */
+.pillars-bar {
+  display: flex; gap: 4px;
+  margin: 8px 0 6px;
+  font-size: 9.5px;
+}
+.pillar {
+  position: relative; min-width: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  height: 22px;
+  overflow: hidden;
+}
+.pillar-fill {
+  position: absolute; left: 0; top: 0; bottom: 0;
+  border-radius: 3px;
+  opacity: 0.35;
+  transition: width 0.4s;
+}
+.pillar-structure .pillar-fill { background: var(--accent); }
+.pillar-volume    .pillar-fill { background: var(--warn); }
+.pillar-gex       .pillar-fill { background: var(--bull); }
+.pillar-label {
+  position: relative; z-index: 1;
+  padding: 4px 6px;
+  display: flex; justify-content: space-between; align-items: center;
+  text-transform: uppercase; letter-spacing: 0.3px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+.pillar-label strong { color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* Earnings warning pill (BLOCK is filtered out; WARN shown inline) */
+.earnings-pill {
+  display: inline-block; padding: 1px 7px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.3px;
+  border-radius: 9px; margin-left: 4px;
+}
+.earnings-WARN {
+  background: rgba(245,158,11,0.14); color: var(--warn);
+  border: 1px solid rgba(245,158,11,0.35);
+}
+
+/* Day-trade confluence chip */
+.confl-pill {
+  display: inline-block; padding: 1px 7px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.3px;
+  border-radius: 9px; margin-left: 4px;
+}
+.confl-STRONG {
+  background: rgba(34,197,94,0.18); color: var(--bull);
+  border: 1px solid rgba(34,197,94,0.40);
+}
+.confl-AGREES {
+  background: rgba(76,175,239,0.12); color: var(--accent);
+  border: 1px solid rgba(76,175,239,0.30);
+}
+.confl-CONFLICTS {
+  background: rgba(239,68,68,0.10); color: var(--bear);
+  border: 1px solid rgba(239,68,68,0.30);
+}
+.confl-NEUTRAL { display: none; }   /* hide neutral — noise */
+
+/* Earnings-blocked collapsed section */
+.seg-section-blocked > summary { color: var(--warn); }
+.seg-section-blocked .swing-card { opacity: 0.7; }
+
+.btn-scan {
+  padding: 9px 18px;
+  background: var(--accent);
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.4px;
+}
+.btn-scan:hover { filter: brightness(1.1); }
+.btn-scan:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-majors { background: #f59e0b; }   /* amber — the fast path */
+.scan-mode-badge {
+  display: inline-block; margin-left: 8px;
+  padding: 2px 9px; border-radius: 10px;
+  font-size: 11px; font-weight: 700;
+}
+.scan-mode-badge.majors { background: rgba(245,158,11,0.18); color: #fbbf24; border:1px solid rgba(245,158,11,0.4); }
+.scan-mode-badge.full   { background: var(--panel-2); color: var(--muted-text, #94a3b8); border:1px solid var(--border); }
+
+.progress-bar-wrap {
+  position: relative;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  height: 22px;
+  overflow: hidden;
+}
+.progress-bar-fill {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  background: linear-gradient(90deg, var(--accent), #818cf8);
+  transition: width 0.5s ease-out;
+  box-shadow: 0 0 12px rgba(99, 102, 241, 0.35);
+}
+.progress-bar-text {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: white; text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  gap: 10px;
+}
+
+.swing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+}
+.swing-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.swing-card[data-direction="bullish"] { border-left: 3px solid var(--bull); }
+.swing-card[data-direction="bearish"] { border-left: 3px solid var(--bear); }
+.swing-card-header {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+}
+.swing-ticker {
+  font-size: 18px; font-weight: 800;
+  text-decoration: none; color: var(--text);
+}
+.swing-ticker:hover { color: var(--accent); }
+.sector-chip {
+  display: inline-block;
+  background: var(--panel-2); border: 1px solid var(--border);
+  padding: 2px 8px; border-radius: 3px;
+  font-size: 10px; color: var(--muted-text, #94a3b8);
+  margin-left: 4px;
+}
+.swing-score { font-size: 16px; font-variant-numeric: tabular-nums; }
+.swing-card-setup { font-size: 12px; }
+.earnings-flag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  background: rgba(251, 191, 36, 0.15);
+  color: #fbbf24;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.swing-trade-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 7px 10px;
+}
+.swing-levels { width: 100%; font-size: 12px; }
+.swing-levels td { padding: 2px 0; font-variant-numeric: tabular-nums; }
+.swing-levels td:first-child { color: var(--muted-text, #94a3b8); width: 40%; }
+.swing-reasons {
+  font-size: 11px;
+  color: var(--muted-text, #94a3b8);
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+}
+.dir-filter {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 4px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+}
+.dir-filter.active { background: var(--accent); color: white; border-color: var(--accent); }
+
+.swing-chart {
+  width: 100%;
+  height: 180px;
+  background: #0a0e1a;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  position: relative;
+  cursor: zoom-in;
+}
+.swing-chart:hover { border-color: var(--accent); }
+.swing-chart-loading {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px;
+}
+.swing-chart-expand {
+  position: absolute;
+  top: 6px; right: 8px;
+  font-size: 14px;
+  color: rgba(148, 163, 184, 0.65);
+  pointer-events: none;
+  background: rgba(10, 14, 26, 0.7);
+  padding: 0 4px;
+  border-radius: 3px;
+  z-index: 2;
+}
+.swing-chart:hover .swing-chart-expand { color: var(--accent); }
+
+.watch-btn {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 3px 9px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+.watch-btn:hover { border-color: var(--accent); color: var(--accent); }
+.watch-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.watch-btn.added {
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: var(--bull);
+}
+
+/* Popout chart modal */
+.chart-modal {
+  display: none;
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0, 0, 0, 0.85);
+  align-items: center; justify-content: center;
+  padding: 30px;
+}
+.chart-modal.open { display: flex; }
+.chart-modal-inner {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  width: min(1400px, 95vw);
+  height: min(800px, 85vh);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.chart-modal-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.chart-modal-close {
+  background: transparent; border: 1px solid var(--border);
+  color: var(--text); padding: 4px 12px;
+  border-radius: 3px; cursor: pointer; font-size: 14px;
+}
+.chart-modal-close:hover { background: var(--panel-2); }
+#chart-modal-body { flex: 1; padding: 8px; }
+</style>
+
+<!-- TradingView Lightweight Charts (free, MIT) -->
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+
+<script>
+let scanStart = null;
+let pollInterval = null;
+
+function fmtDuration(sec) {
+  if (sec == null || sec < 0) return '—';
+  if (sec < 60) return sec + 's';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s}s`;
+}
+
+function updateProgressUI(d) {
+  const pct = d.progress_pct || 0;
+  document.getElementById('progress-bar-fill').style.width = pct + '%';
+  document.getElementById('progress-pct').textContent = pct.toFixed(1) + '%';
+  document.getElementById('progress-eta').textContent =
+    d.eta_sec != null ? `· ETA ${fmtDuration(d.eta_sec)}` : '';
+  document.getElementById('progress-phase').textContent = d.phase_label || d.status || 'Starting…';
+  document.getElementById('progress-ticker').textContent = d.current_ticker ? `· ${d.current_ticker}` : '';
+  document.getElementById('progress-counter').textContent = d.total ? `${d.done} / ${d.total}` : '';
+  const elapsed = scanStart ? Math.floor((Date.now() - scanStart) / 1000) : 0;
+  document.getElementById('progress-elapsed').textContent = fmtDuration(elapsed);
+}
+
+async function runScan(majors) {
+  const majorsBtn = document.getElementById('run-majors-btn');
+  const fullBtn = document.getElementById('run-scan-btn');
+  majorsBtn.disabled = true; fullBtn.disabled = true;
+  const activeBtn = majors ? majorsBtn : fullBtn;
+  activeBtn.textContent = '⏳ Scanning…';
+  document.getElementById('scan-progress').style.display = 'block';
+  scanStart = Date.now();
+  const endpoint = majors ? '/api/swing/scan-majors' : '/api/swing/scan';
+  try {
+    const r = await fetch(endpoint, {method: 'POST'});
+    const d = await r.json();
+    if (d.status === 'already_running') {
+      document.getElementById('progress-phase').textContent = 'A scan is already running — attaching…';
+    }
+  } catch (e) {
+    document.getElementById('progress-phase').textContent = 'Failed to start: ' + e;
+    _resetScanButtons();
+    return;
+  }
+  pollInterval = setInterval(pollStatus, 1500);
+  pollStatus();
+}
+
+function _resetScanButtons() {
+  const majorsBtn = document.getElementById('run-majors-btn');
+  const fullBtn = document.getElementById('run-scan-btn');
+  majorsBtn.disabled = false; majorsBtn.textContent = '⚡ Quick Scan (majors · 1-2wk)';
+  fullBtn.disabled = false; fullBtn.textContent = '▶ Full Swing Scan';
+}
+
+async function pollStatus() {
+  try {
+    const r = await fetch('/api/swing/status');
+    const d = await r.json();
+    updateProgressUI(d);
+    if (d.status === 'done') {
+      clearInterval(pollInterval);
+      setTimeout(() => location.reload(), 1000);
+    } else if (d.status === 'error') {
+      clearInterval(pollInterval);
+      _resetScanButtons();
+    }
+  } catch (e) { console.warn('status poll failed', e); }
+}
+
+function filterDir(dir, ev) {
+  document.querySelectorAll('.dir-filter').forEach(b => b.classList.remove('active'));
+  ev.target.classList.add('active');
+  document.querySelectorAll('.swing-card').forEach(card => {
+    const d = card.getAttribute('data-direction');
+    card.style.display = (dir === 'all' || d === dir) ? '' : 'none';
+  });
+}
+
+(function checkActive() {
+  fetch('/api/swing/status').then(r => r.json()).then(d => {
+    if (d.status === 'running') {
+      document.getElementById('run-majors-btn').disabled = true;
+      document.getElementById('run-scan-btn').disabled = true;
+      document.getElementById('scan-progress').style.display = 'block';
+      scanStart = d.started_at * 1000;
+      pollInterval = setInterval(pollStatus, 1500);
+      pollStatus();
+    }
+  });
+})();
+
+// ====================================================================
+// Mini chart rendering — 1H candles + 21EMA + entry/T1/T2/stop levels.
+// Lazy-loaded via IntersectionObserver so we only fetch what's visible.
+// ====================================================================
+async function renderSwingChart(container) {
+  const ticker = container.getAttribute('data-ticker');
+  if (container.dataset.rendered === '1') return;
+  container.dataset.rendered = '1';
+  try {
+    const r = await fetch(`/api/swing/chart/${ticker}`);
+    const d = await r.json();
+    if (!d.candles || !d.candles.length) {
+      container.innerHTML = '<div class="swing-chart-loading muted">No bars</div>';
+      return;
+    }
+    container.innerHTML = '';
+    // autoSize lets Lightweight Charts manage container fit internally — avoids
+    // the manual ResizeObserver feedback loop that made charts jitter/scroll.
+    const chart = LightweightCharts.createChart(container, {
+      autoSize: true,
+      layout: { background: { color: '#0a0e1a' }, textColor: '#94a3b8', fontSize: 10 },
+      grid: { vertLines: { color: 'rgba(148,163,184,0.05)' }, horzLines: { color: 'rgba(148,163,184,0.05)' } },
+      rightPriceScale: { borderColor: 'rgba(148,163,184,0.15)' },
+      timeScale: { borderColor: 'rgba(148,163,184,0.15)', timeVisible: true, secondsVisible: false,
+                   fixLeftEdge: true, fixRightEdge: true, lockVisibleTimeRangeOnResize: true },
+      handleScroll: false,   // these are static preview charts — no panning/scrolling
+      handleScale: false,
+      crosshair: { mode: 1 },
+    });
+    const candles = chart.addCandlestickSeries({
+      upColor: '#22c55e', downColor: '#ef4444',
+      borderUpColor: '#22c55e', borderDownColor: '#ef4444',
+      wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+    });
+    candles.setData(d.candles);
+
+    if (d.ema21 && d.ema21.length) {
+      const ema = chart.addLineSeries({ color: '#4ade80', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      ema.setData(d.ema21);
+    }
+
+    // Overlay swing levels as horizontal price lines
+    const lv = d.levels || {};
+    const dir = lv.direction;
+    const targetColor = dir === 'bearish' ? '#ef4444' : '#22c55e';
+    const stopColor = '#f87171';
+    const entryColor = '#a78bfa';
+
+    function addLine(price, color, title, dashed = false) {
+      if (price == null) return;
+      candles.createPriceLine({
+        price: price,
+        color: color,
+        lineWidth: 1,
+        lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+        axisLabelVisible: true,
+        title: title,
+      });
+    }
+    addLine(lv.entry_low, entryColor, 'entry');
+    addLine(lv.entry_high, entryColor, '', true);
+    addLine(lv.target_1, targetColor, 'T1');
+    addLine(lv.target_2, targetColor, 'T2');
+    addLine(lv.stop, stopColor, 'stop');
+
+    // Confluence overlay (daily-derived): the pullback trendline, anchored
+    // VWAPs and the EMA cloud band — the "why" behind a confl_break/confl_coil.
+    const cf = d.confluence;
+    if (cf) {
+      if (cf.trendline && cf.trendline.p0 && cf.trendline.p1) {
+        const tl = chart.addLineSeries({
+          color: cf.trendline.broke ? '#fbbf24' : '#fcd34d',
+          lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed,
+          priceLineVisible: false, lastValueVisible: false,
+        });
+        tl.setData([cf.trendline.p0, cf.trendline.p1].sort((a, b) => a.time - b.time));
+      }
+      addLine(cf.avwap_swing_low, '#38bdf8', 'AVWAP↓', true);
+      addLine(cf.avwap_swing_high, '#818cf8', 'AVWAP↑', true);
+      if (cf.ema_cloud) {
+        addLine(cf.ema_cloud.top, 'rgba(96,165,250,0.45)', 'cloud', true);
+        addLine(cf.ema_cloud.bottom, 'rgba(96,165,250,0.45)', '', true);
+      }
+    }
+
+    chart.timeScale().fitContent();
+    // autoSize handles all resizing internally — no manual ResizeObserver needed.
+  } catch (e) {
+    container.innerHTML = `<div class="swing-chart-loading muted">Chart error: ${e}</div>`;
+  }
+}
+
+// ====================================================================
+// On-demand single-ticker swing scan (any ticker, incl. NYSE names).
+// ====================================================================
+function _fmt(x, d = 2) { return (x == null) ? '—' : Number(x).toFixed(d); }
+
+function renderTickerResult(d) {
+  const dir = d.direction || '';
+  const dirColor = dir === 'bearish' ? '#ef4444' : (dir === 'bullish' ? '#22c55e' : '#94a3b8');
+  const rr = d.rr ? `R:R ${Number(d.rr).toFixed(1)}` : 'R:R —';
+  const setupLine = d.setup
+    ? `<span style="color:${dirColor}; font-weight:700;">${dir} ${d.setup}</span> · conf ${_fmt(d.confidence, 0)} · DTE ${d.ideal_dte || '—'} · ${rr}`
+    : '<span class="muted">No setup fired</span>';
+  const reasons = (d.rationale || []).map(x => `<li>${x}</li>`).join('');
+  const tr = d.trade
+    ? `<div style="margin-top:6px;">→ <strong>${d.trade.action} $${d.trade.strike}</strong> (${d.trade.moneyness}, ${d.trade.delta_band}, ${d.trade.dte}d)</div>` : '';
+  const others = (d.all_setups || []).filter(s => s.type !== d.setup)
+    .map(s => `<span class="muted" style="margin-right:10px;">${s.direction} ${s.type} (${_fmt(s.confidence, 0)})</span>`).join('');
+  return `<div class="panel">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px;">
+      <div><span style="font-size:16px; font-weight:800;">${d.ticker}</span>
+        <span class="muted" style="margin-left:8px;">$${_fmt(d.close)} · ATR ${_fmt(d.atr14)} · ${d.ma_stack || '—'} · regime ${d.regime || '—'}</span></div>
+      <div>${setupLine}</div>
+    </div>
+    <div style="display:flex; gap:14px; margin-top:10px; flex-wrap:wrap;">
+      <div class="swing-chart" data-ticker="${d.ticker}" style="flex:1 1 420px; min-width:320px; height:240px;"></div>
+      <div style="flex:1 1 280px; min-width:260px; font-size:12px;">
+        <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:6px;">
+          <span>entry <strong>${_fmt(d.entry_low)}–${_fmt(d.entry_high)}</strong></span>
+          <span>T1 <strong>${_fmt(d.target_1)}</strong></span>
+          <span>T2 <strong>${_fmt(d.target_2)}</strong></span>
+          <span>stop <strong>${_fmt(d.stop)}</strong></span>
+        </div>
+        <ul style="margin:6px 0 0 16px; padding:0;">${reasons}</ul>
+        ${tr}
+        ${others ? `<div style="margin-top:8px;">${others}</div>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+async function scanTicker() {
+  const inp = document.getElementById('ticker-scan-input');
+  const t = (inp.value || '').trim().toUpperCase();
+  const panel = document.getElementById('ticker-scan-result');
+  if (!t) return;
+  const btn = document.getElementById('ticker-scan-btn');
+  btn.disabled = true; const orig = btn.textContent; btn.textContent = 'Scanning…';
+  panel.style.display = 'block';
+  panel.innerHTML = `<div class="panel muted">Scanning ${t}… (daily TA + GEX + setups)</div>`;
+  try {
+    const r = await fetch(`/api/swing/ticker/${t}`);
+    const d = await r.json();
+    if (d.error) { panel.innerHTML = `<div class="panel"><strong>${t}</strong> — error: ${d.error}</div>`; return; }
+    panel.innerHTML = renderTickerResult(d);
+    const cc = panel.querySelector('.swing-chart');
+    if (cc) renderSwingChart(cc);
+  } catch (e) {
+    panel.innerHTML = `<div class="panel">Scan failed: ${e}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = orig;
+  }
+}
+
+// ====================================================================
+// Watchlist — "+ Watch" button on each card.
+// ====================================================================
+async function addToWatchlist(ticker, btn) {
+  if (btn.disabled || btn.classList.contains('added')) return;
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = 'Adding…';
+  try {
+    const r = await fetch('/api/swing/trades/add', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ticker}),
+    });
+    const d = await r.json();
+    if (r.ok) {
+      btn.classList.add('added');
+      btn.textContent = '✓ Watching';
+    } else if (r.status === 409) {
+      btn.classList.add('added');
+      btn.textContent = '✓ Watching';
+    } else {
+      btn.textContent = '✗ ' + (d.error || 'failed');
+      setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 2000);
+      return;
+    }
+  } catch (e) {
+    btn.textContent = '✗ error';
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 2000);
+    return;
+  }
+  btn.disabled = false;
+}
+
+// On page load, mark cards whose ticker is already in the trades watchlist.
+async function markExistingWatchedCards() {
+  try {
+    const r = await fetch('/api/swing/trades?status=watching');
+    const d = await r.json();
+    const watched = new Set((d.trades || []).map(t => t.ticker));
+    document.querySelectorAll('.swing-card').forEach(card => {
+      const tkr = card.getAttribute('data-ticker');
+      if (watched.has(tkr)) {
+        const btn = card.querySelector('.watch-btn');
+        if (btn) {
+          btn.classList.add('added');
+          btn.textContent = '✓ Watching';
+        }
+      }
+    });
+  } catch (e) { /* non-fatal */ }
+}
+markExistingWatchedCards();
+
+
+// ====================================================================
+// Popout chart modal — same renderer at 95vw × 85vh.
+// ====================================================================
+let _modalChart = null;
+let _modalResizeObs = null;
+
+async function openChartModal(ticker) {
+  const modal = document.getElementById('chart-modal');
+  const body = document.getElementById('chart-modal-body');
+  document.getElementById('chart-modal-ticker').textContent = ticker;
+  document.getElementById('chart-modal-meta').textContent = '1H · last ~45 days';
+  body.innerHTML = '<div class="muted" style="padding:24px; text-align:center;">Loading…</div>';
+  modal.classList.add('open');
+
+  try {
+    const r = await fetch(`/api/swing/chart/${ticker}`);
+    const d = await r.json();
+    if (!d.candles || !d.candles.length) {
+      body.innerHTML = '<div class="muted" style="padding:24px;">No bars available.</div>';
+      return;
+    }
+    body.innerHTML = '';
+    const chart = LightweightCharts.createChart(body, {
+      autoSize: true,
+      layout: { background: { color: '#0a0e1a' }, textColor: '#cbd5e1', fontSize: 12 },
+      grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
+      rightPriceScale: { borderColor: 'rgba(148,163,184,0.2)' },
+      timeScale: { borderColor: 'rgba(148,163,184,0.2)', timeVisible: true, secondsVisible: false },
+      crosshair: { mode: 1 },
+    });
+    const candles = chart.addCandlestickSeries({
+      upColor: '#22c55e', downColor: '#ef4444',
+      borderUpColor: '#22c55e', borderDownColor: '#ef4444',
+      wickUpColor: '#22c55e', wickDownColor: '#ef4444',
+    });
+    candles.setData(d.candles);
+
+    if (d.ema21 && d.ema21.length) {
+      const ema = chart.addLineSeries({ color: '#4ade80', lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      ema.setData(d.ema21);
+    }
+
+    const lv = d.levels || {};
+    const targetColor = lv.direction === 'bearish' ? '#ef4444' : '#22c55e';
+    const stopColor = '#f87171';
+    const entryColor = '#a78bfa';
+    function addLine(price, color, title, dashed) {
+      if (price == null) return;
+      candles.createPriceLine({
+        price, color, lineWidth: 2,
+        lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid,
+        axisLabelVisible: true, title,
+      });
+    }
+    addLine(lv.entry_low, entryColor, 'entry low');
+    addLine(lv.entry_high, entryColor, 'entry high', true);
+    addLine(lv.target_1, targetColor, 'T1');
+    addLine(lv.target_2, targetColor, 'T2');
+    addLine(lv.stop, stopColor, 'stop');
+    // Displacement FVG zone (the imbalance / demand zone) — amber band edges
+    if (lv.fvg_top && lv.fvg_bottom) {
+      const fvgColor = '#e0a52b';
+      addLine(lv.fvg_top, fvgColor, 'FVG top', true);
+      addLine(lv.fvg_bottom, fvgColor, 'FVG bottom', true);
+    }
+
+    // Title bar meta from levels
+    if (lv.setup) {
+      const SETUP_LABELS = {
+        disp_break_d: 'displacement break (daily)', disp_coil_d: 'displacement coiling (daily)',
+        disp_break_w: 'displacement break (weekly)', disp_coil_w: 'displacement coiling (weekly)'
+      };
+      const label = SETUP_LABELS[lv.setup] || lv.setup.replace(/_/g, ' ');
+      document.getElementById('chart-modal-meta').textContent =
+        `${lv.direction || ''} ${label} · conf ${Math.round(lv.confidence || 0)} · 1H · last ~45 days`;
+    }
+
+    chart.timeScale().fitContent();
+    _modalChart = chart;   // autoSize handles modal resize internally
+  } catch (e) {
+    body.innerHTML = `<div class="muted" style="padding:24px;">Error: ${e}</div>`;
+  }
+}
+
+function closeChartModal(event) {
+  if (event && event.target.id !== 'chart-modal' && event.type !== 'click') return;
+  const modal = document.getElementById('chart-modal');
+  modal.classList.remove('open');
+  if (_modalResizeObs) { _modalResizeObs.disconnect(); _modalResizeObs = null; }
+  if (_modalChart) { try { _modalChart.remove(); } catch (e) {} _modalChart = null; }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeChartModal();
+});
+
+
+(function lazyChartLoader() {
+  const charts = document.querySelectorAll('.swing-chart');
+  if (!charts.length) return;
+  if (typeof LightweightCharts === 'undefined') {
+    // CDN didn't load — fail gracefully
+    charts.forEach(c => c.innerHTML = '<div class="swing-chart-loading muted">Charts unavailable (CDN blocked?)</div>');
+    return;
+  }
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting) {
+        renderSwingChart(e.target);
+        io.unobserve(e.target);
+      }
+    }
+  }, { rootMargin: '200px' });
+  charts.forEach(c => io.observe(c));
+})();
+</script>
+
+{% endblock %}

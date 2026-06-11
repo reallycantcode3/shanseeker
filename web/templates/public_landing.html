@@ -1,0 +1,48 @@
+{% extends "public_base.html" %}
+{% block title %}Mimir — Live Trading Research{% endblock %}
+{% block content %}
+
+<div style="text-align:center; padding: 40px 0 30px;">
+  <h1 style="font-size: 42px; margin-bottom: 8px; letter-spacing: 1px;">◉ MIMIR</h1>
+  <div style="font-size: 14px; color: var(--muted); margin-bottom: 28px;">
+    Live signals from a personal options research tool. <em>0–1 DTE intraday + 1–4 week swing.</em>
+  </div>
+  <div class="public-grid public-grid-2">
+    <a href="{{ url_for('public_today') }}" class="public-card" style="text-decoration:none; color: inherit;">
+      <div style="font-size: 22px; font-weight: 700;">★ Today</div>
+      <div class="muted" style="font-size: 12px; margin-top: 4px;">
+        PROVEN-edge setups firing right now, plus what's gathering evidence.
+      </div>
+    </a>
+    <a href="{{ url_for('public_swing') }}" class="public-card" style="text-decoration:none; color: inherit;">
+      <div style="font-size: 22px; font-weight: 700;">📅 Swing</div>
+      <div class="muted" style="font-size: 12px; margin-top: 4px;">
+        1–4 week setups + the ICT displacement layer (daily + weekly).
+      </div>
+    </a>
+    <a href="{{ url_for('public_edge') }}" class="public-card" style="text-decoration:none; color: inherit;">
+      <div style="font-size: 22px; font-weight: 700;">⚖ Edge</div>
+      <div class="muted" style="font-size: 12px; margin-top: 4px;">
+        The honest scoreboard. Every signal type, forward-measured, ranked by expectancy.
+      </div>
+    </a>
+    <a href="{{ url_for('public_about') }}" class="public-card" style="text-decoration:none; color: inherit;">
+      <div style="font-size: 22px; font-weight: 700;">ℹ About</div>
+      <div class="muted" style="font-size: 12px; margin-top: 4px;">
+        How it works, what's measured, what's not. The honest version.
+      </div>
+    </a>
+  </div>
+</div>
+
+<div class="public-card" style="margin-top: 24px;">
+  <div style="font-weight: 700; margin-bottom: 8px;">The organizing principle</div>
+  <div style="font-size: 13px; line-height: 1.7; color: var(--text);">
+    Every signal gets forward-tracked. Confidence scores and win rates lie — only <em>measured edge</em>
+    (positive expectancy across a real sample) is treated as actionable. Most signals here are in
+    <span class="pill pill-watch">WATCH</span> (gathering evidence). Only <span class="pill pill-proven">PROVEN</span>
+    setups show on the Today page as actionable. This is the discipline.
+  </div>
+</div>
+
+{% endblock %}

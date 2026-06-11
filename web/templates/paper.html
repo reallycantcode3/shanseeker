@@ -1,0 +1,452 @@
+{% extends "base.html" %}
+{% block title %}Paper Trader — Mimir{% endblock %}
+{% block content %}
+
+<h1>Paper Trader <span class="muted" style="font-size:13px; font-weight:400;">— Mimir's ${{ "%.0f"|format(account.starting_balance) }} bankroll trading its own signals</span></h1>
+
+{# ===== Account stats banner ===== #}
+<div class="paper-banner">
+  <div class="paper-stat">
+    <div class="paper-stat-label">EQUITY</div>
+    <div class="paper-stat-value {% if account.equity >= account.starting_balance %}bull{% else %}bear{% endif %}">
+      ${{ "%.2f"|format(account.equity) }}
+    </div>
+    <div class="paper-stat-sub muted">${{ "%.2f"|format(account.balance) }} cash · ${{ "%.2f"|format(account.unrealized_pnl) }} unrealized</div>
+  </div>
+  <div class="paper-stat">
+    <div class="paper-stat-label">TOTAL RETURN</div>
+    <div class="paper-stat-value {% if account.total_return_pct >= 0 %}bull{% else %}bear{% endif %}">
+      {{ "%+.2f"|format(account.total_return_pct) }}%
+    </div>
+    <div class="paper-stat-sub muted">from ${{ "%.0f"|format(account.starting_balance) }} starting</div>
+  </div>
+  <div class="paper-stat">
+    <div class="paper-stat-label">REALIZED P&L</div>
+    <div class="paper-stat-value {% if account.realized_pnl >= 0 %}bull{% else %}bear{% endif %}">
+      ${{ "%+.2f"|format(account.realized_pnl) }}
+    </div>
+    <div class="paper-stat-sub muted">closed trades</div>
+  </div>
+  <div class="paper-stat">
+    <div class="paper-stat-label">WIN RATE</div>
+    <div class="paper-stat-value">{{ "%.0f"|format(win_rate * 100) }}%</div>
+    <div class="paper-stat-sub muted">{{ account.wins }}W / {{ account.losses }}L · {{ account.total_trades }} total</div>
+  </div>
+  <div class="paper-stat">
+    <div class="paper-stat-label">OPEN</div>
+    <div class="paper-stat-value">{{ account.open_positions }}</div>
+    <div class="paper-stat-sub muted">positions tracking</div>
+  </div>
+</div>
+
+<div class="panel" style="margin:14px 0; font-size:11px;">
+  <p class="muted" style="margin:0;">
+    <strong>Algo:</strong> Mimir auto-opens paper positions when MEGA or grenade flow alerts fire on non-conflicted tickers. Sizing scales with conviction: STANDARD 5% ($25), HIGH 10% ($50), ULTRA 15% ($75 — when MEGA alert + GEX agreement coincide). Exits at 80% of T1/T2 targets (realistic, not theoretical). Time-stop at 60 min. Max 3 concurrent positions.
+  </p>
+  <p class="muted" style="margin:6px 0 0 0; font-size:11px;">
+    P&L is honest — partial T1 exits realize half the position; the rest stays open targeting T2 or stop. Updates each cycle (~45s) via Bullflow peak_return.
+  </p>
+</div>
+
+{# ===== Per-trigger-source stats ===== #}
+{% if trigger_stats %}
+<div class="panel" style="margin-bottom:14px;">
+  <div style="font-weight:700; margin-bottom:8px;">Performance by trigger source</div>
+  <table style="font-size:12px;">
+    <thead>
+      <tr>
+        <th>Trigger</th>
+        <th>N</th>
+        <th>Wins</th>
+        <th>Losses</th>
+        <th>Total P&L</th>
+        <th>Avg P&L</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in trigger_stats %}
+      <tr>
+        <td>{{ t.trigger_source }}</td>
+        <td>{{ t.n }}</td>
+        <td class="bull">{{ t.wins }}</td>
+        <td class="bear">{{ t.losses }}</td>
+        <td class="{% if t.total_pnl >= 0 %}bull{% else %}bear{% endif %}">${{ "%+.2f"|format(t.total_pnl) }}</td>
+        <td class="{% if t.avg_pnl >= 0 %}bull{% else %}bear{% endif %}">${{ "%+.2f"|format(t.avg_pnl) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# ===== OPEN positions ===== #}
+{# ===== MIMIR AUTO-TRACK (every conf>=90 alert, 1 contract) ===== #}
+{% if auto_summary %}
+<div class="panel" style="margin-top:24px; border-left: 3px solid #78e68c;">
+  <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+    <div>
+      <div style="font-weight:700; font-size:16px;">✅ Mimir Auto-Track</div>
+      <div class="muted" style="font-size:11px; margin-top:2px;">
+        Every conf≥90 setup, 1 contract at live premium · separate from flow-driven trades · forward-measures whether high-conf alerts work in real option P&L
+      </div>
+    </div>
+    <div style="display:flex; gap:18px; align-items:center;">
+      <div style="text-align:right;">
+        <div class="muted" style="font-size:10px; letter-spacing:0.5px; text-transform:uppercase;">Open / Closed</div>
+        <div style="font-weight:700; font-size:18px;">{{ auto_summary.n_open }} / {{ auto_summary.n_closed }}</div>
+      </div>
+      <div style="text-align:right;">
+        <div class="muted" style="font-size:10px; letter-spacing:0.5px; text-transform:uppercase;">Unrealized</div>
+        <div style="font-weight:700; font-size:18px;" class="{% if auto_summary.unrealized_pnl >= 0 %}bull{% else %}bear{% endif %}">
+          ${{ "%+.2f"|format(auto_summary.unrealized_pnl) }}
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <div class="muted" style="font-size:10px; letter-spacing:0.5px; text-transform:uppercase;">Realized</div>
+        <div style="font-weight:700; font-size:18px;" class="{% if auto_summary.realized_pnl >= 0 %}bull{% else %}bear{% endif %}">
+          ${{ "%+.2f"|format(auto_summary.realized_pnl) }}
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <div class="muted" style="font-size:10px; letter-spacing:0.5px; text-transform:uppercase;">Win rate</div>
+        <div style="font-weight:700; font-size:18px;">
+          {% if (auto_summary.wins + auto_summary.losses) > 0 %}{{ "%.0f"|format(auto_summary.win_rate * 100) }}%
+            <span class="muted" style="font-size:10px;">({{ auto_summary.wins }}/{{ auto_summary.wins + auto_summary.losses }})</span>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{% if auto_open_positions %}
+<h2 style="margin-top:18px;">✅ Mimir auto-track — open <span class="muted">({{ auto_open_positions|length }})</span></h2>
+<table>
+  <thead>
+    <tr>
+      <th>Opened</th>
+      <th>Ticker</th>
+      <th>Contract</th>
+      <th>Cost</th>
+      <th>Entry</th>
+      <th>Peak</th>
+      <th>Unrealized</th>
+      <th>P&amp;L %</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in auto_open_positions %}
+    <tr class="{% if p.direction == 'bullish' %}bull-row{% else %}bear-row{% endif %}">
+      <td class="muted" style="font-size:11px;">{{ (p.opened_at | int) | string }}</td>
+      <td><strong>{{ p.underlying }}</strong></td>
+      <td>${{ "%.0f"|format(p.strike) }}{{ 'C' if p.is_call else 'P' }} <span class="muted">({{ p.dte_at_open }}DTE)</span></td>
+      <td>${{ "%.2f"|format(p.cost_basis) }}</td>
+      <td>${{ "%.2f"|format(p.entry_premium) }}</td>
+      <td>{% if p.peak_premium %}${{ "%.2f"|format(p.peak_premium) }}{% else %}—{% endif %}</td>
+      <td class="{% if (p.unrealized_pnl or 0) >= 0 %}bull{% else %}bear{% endif %}">${{ "%+.2f"|format(p.unrealized_pnl or 0) }}</td>
+      <td class="{% if (p.unrealized_pnl or 0) >= 0 %}bull{% else %}bear{% endif %}">
+        {% if p.entry_premium and p.entry_premium > 0 %}{{ "%+.1f"|format((p.unrealized_pnl or 0) / (p.cost_basis or 1) * 100) }}%{% else %}—{% endif %}
+      </td>
+      <td>{% if p.status == 'partial_t1' %}<span class="bull"><strong>T1 partial</strong></span>{% else %}<span class="muted">tracking</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if open_positions %}
+<h2 style="margin-top:24px;">Open positions <span class="muted">({{ open_positions|length }})</span></h2>
+<table>
+  <thead>
+    <tr>
+      <th>Opened</th>
+      <th>Conviction</th>
+      <th>Ticker</th>
+      <th>Contract</th>
+      <th>Cost</th>
+      <th>Entry</th>
+      <th>Peak</th>
+      <th>Unrealized</th>
+      <th>Realized</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in open_positions %}
+    <tr class="{% if p.direction == 'bullish' %}bull-row{% else %}bear-row{% endif %}">
+      <td class="muted" style="font-size:11px;">{{ (p.opened_at | int) | string }}</td>
+      <td><strong>{{ p.conviction_label }}</strong></td>
+      <td><strong>{{ p.underlying }}</strong></td>
+      <td>${{ "%.0f"|format(p.strike) }}{{ 'C' if p.is_call else 'P' }} <span class="muted">({{ p.dte_at_open }}DTE)</span></td>
+      <td>${{ "%.2f"|format(p.cost_basis) }} <span class="muted">({{ "%.3f"|format(p.contracts) }}ct)</span></td>
+      <td>${{ "%.2f"|format(p.entry_premium) }}</td>
+      <td>{% if p.peak_premium %}${{ "%.2f"|format(p.peak_premium) }}{% else %}—{% endif %}</td>
+      <td class="{% if (p.unrealized_pnl or 0) >= 0 %}bull{% else %}bear{% endif %}">
+        ${{ "%+.2f"|format(p.unrealized_pnl or 0) }}
+      </td>
+      <td class="{% if (p.realized_pnl or 0) >= 0 %}bull{% else %}bear{% endif %}">
+        ${{ "%+.2f"|format(p.realized_pnl or 0) }}
+      </td>
+      <td>
+        {% if p.status == 'partial_t1' %}<span class="bull"><strong>T1 partial</strong></span>
+        {% else %}<span class="muted">tracking</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{# ===== CLOSED positions ===== #}
+{% if closed_positions %}
+<h2 style="margin-top:24px;">Closed positions <span class="muted">(last {{ closed_positions|length }})</span></h2>
+<table>
+  <thead>
+    <tr>
+      <th>Closed</th>
+      <th>Conv</th>
+      <th>Ticker</th>
+      <th>Contract</th>
+      <th>Entry</th>
+      <th>Exit</th>
+      <th>Realized P&L</th>
+      <th>Outcome</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in closed_positions %}
+    <tr class="{% if p.direction == 'bullish' %}bull-row{% else %}bear-row{% endif %}">
+      <td class="muted" style="font-size:11px;">{{ ((p.closed_at or 0) | int) | string }}</td>
+      <td>{{ p.conviction_label }}</td>
+      <td><strong>{{ p.underlying }}</strong></td>
+      <td>${{ "%.0f"|format(p.strike) }}{{ 'C' if p.is_call else 'P' }}</td>
+      <td>${{ "%.2f"|format(p.entry_premium) }}</td>
+      <td>
+        {% if p.t2_fill_price %}${{ "%.2f"|format(p.t2_fill_price) }}
+        {% elif p.sl_fill_price %}${{ "%.2f"|format(p.sl_fill_price) }}
+        {% else %}—{% endif %}
+      </td>
+      <td class="{% if (p.realized_pnl or 0) >= 0 %}bull{% else %}bear{% endif %}">
+        ${{ "%+.2f"|format(p.realized_pnl or 0) }}
+      </td>
+      <td>
+        {% if p.status == 'closed_t2' %}<span class="bull"><strong>T2 ✓</strong></span>
+        {% elif p.status == 'closed_t1' %}<span class="bull"><strong>T1 ✓</strong></span>
+        {% elif p.status == 'closed_sl' %}<span class="bear">SL</span>
+        {% elif p.status == 'closed_time' %}<span class="muted">Time-stop</span>
+        {% else %}{{ p.status }}{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if not open_positions and not closed_positions %}
+<div class="panel" style="margin-top:18px;">
+  <p class="muted" style="margin:0;">
+    No paper trades yet. Mimir starts auto-trading when MEGA/grenade flow alerts fire on non-conflicted tickers during market hours.
+  </p>
+</div>
+{% endif %}
+
+{# ── Shadow mode — per-gate counterfactual P&L ── #}
+{% if shadow %}
+<div class="panel" style="margin-top:18px; border-left:3px solid #8a7ee6;">
+  <h3 style="margin:0 0 4px 0;">👻 Shadow track
+    <span class="muted small">— every fire ≥85 runs here ungated; tags record which gates
+      would have blocked it. This is how the gates get measured instead of trusted.</span>
+  </h3>
+  <div class="muted small" style="margin-bottom:8px;">
+    {{ shadow.open_count }} shadow position{{ '' if shadow.open_count == 1 else 's' }} open ·
+    last {{ shadow.days|int }} days · shadows never touch the real account
+  </div>
+  {% if shadow.clean %}
+  <div style="font-size:12px; margin-bottom:6px;">
+    <strong>CLEAN (mirrors real entries):</strong>
+    n={{ shadow.clean.n }} · {{ shadow.clean.wins }}W ·
+    total <span class="{{ 'bull' if shadow.clean.total_pnl > 0 else 'bear' }}">${{ '%.2f'|format(shadow.clean.total_pnl) }}</span> ·
+    avg ${{ '%.2f'|format(shadow.clean.avg_pnl) }}
+  </div>
+  {% endif %}
+  {% if shadow.by_tag %}
+  <table class="data-table" style="font-size:11px;">
+    <tr><th>gate (would have blocked)</th><th>n</th><th>wins</th>
+        <th>total P&L</th><th>avg</th><th>verdict</th></tr>
+    {% for tag, s in shadow.by_tag.items() %}
+    <tr>
+      <td><code>{{ tag }}</code></td>
+      <td>{{ s.n }}</td><td>{{ s.wins }}</td>
+      <td class="{{ 'bull' if s.total_pnl > 0 else 'bear' }}">${{ '%.2f'|format(s.total_pnl) }}</td>
+      <td>${{ '%.2f'|format(s.avg_pnl) }}</td>
+      <td class="muted">{{ 'gate is COSTING money (blocking winners)' if s.total_pnl > 20
+            else ('gate is SAVING money' if s.total_pnl < -20 else 'too early to call') }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <div class="muted small">No closed shadow positions yet — tags accumulate as fires resolve.</div>
+  {% endif %}
+</div>
+{% endif %}
+
+{# ── Decisions today — "where is paper firing, where is it skipping" ── #}
+{% if decision_summary.n_considered %}
+<div class="panel decisions-panel">
+  <div class="decisions-h">
+    <h3>Decisions today
+      <span class="muted small">({{ decision_summary.n_considered }} considered ·
+        <strong class="bull">{{ decision_summary.n_taken }}</strong> taken ·
+        <strong class="bear">{{ decision_summary.n_skipped }}</strong> skipped)</span>
+    </h3>
+    <button class="dec-toggle" onclick="document.getElementById('dec-list').classList.toggle('open')">show all ▾</button>
+  </div>
+
+  {% if decision_summary.skip_buckets %}
+  <div class="dec-buckets muted small" style="margin-bottom:10px;">
+    Top skip reasons today:
+    {% for b in decision_summary.skip_buckets %}
+      <span class="dec-bucket">{{ b.reason }} <strong>×{{ b.n }}</strong></span>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div id="dec-list" class="dec-list">
+    <table class="dec-table">
+      <thead><tr>
+        <th>Time</th><th>Ticker</th><th>Source</th><th>Setup</th><th>Conf</th>
+        <th>Decision</th><th>Why</th>
+      </tr></thead>
+      <tbody>
+        {% for d in decisions_today %}
+        <tr class="{% if d.taken %}dec-took{% else %}dec-skipped{% endif %}">
+          <td class="mono small">{{ d.decided_at|time_local }}</td>
+          <td><strong>{{ d.underlying }}</strong>
+            {% if d.direction %}<span class="muted small">{{ d.direction[:4] }}</span>{% endif %}
+          </td>
+          <td class="muted small">{{ d.source }}</td>
+          <td class="small">{{ (d.setup_type or '').replace('_',' ') or '—' }}</td>
+          <td class="mono small">{% if d.confidence %}{{ '%.0f'|format(d.confidence) }}{% else %}—{% endif %}</td>
+          <td>{% if d.taken %}
+              <span class="dec-pill dec-take">✓ TAKE</span>
+              {% if d.conviction %}<span class="muted small">{{ d.conviction }}</span>{% endif %}
+            {% else %}<span class="dec-pill dec-skip">✗ SKIP</span>{% endif %}
+          </td>
+          <td class="small">{{ d.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="panel">
+  <p class="muted" style="margin:0;font-size:13px;">
+    No paper-trade decisions logged yet today. Every alert evaluation (take OR skip)
+    will appear here once flow + setup signals start firing in market hours.
+  </p>
+</div>
+{% endif %}
+
+<details style="margin-top:20px;">
+  <summary class="muted" style="cursor:pointer; font-size:12px;">Reset paper account (admin)</summary>
+  <div style="margin-top:8px;">
+    <button onclick="resetAccount()" style="padding:6px 12px; background:var(--bear); color:white; border:none; border-radius:4px; cursor:pointer; font-weight:600;">Reset to ${{ "%.0f"|format(account.starting_balance) }}</button>
+    <span class="muted" style="font-size:11px; margin-left:10px;">Deletes ALL positions and resets cash to starting balance.</span>
+  </div>
+</details>
+
+<script>
+async function resetAccount() {
+  if (!confirm('Reset paper account and delete ALL positions?')) return;
+  const r = await fetch('/api/paper/reset', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({confirm: 'RESET'}),
+  });
+  if (r.ok) location.reload();
+  else alert('Reset failed: ' + (await r.text()));
+}
+</script>
+
+<style>
+.paper-banner {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+  padding: 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 14px 0;
+}
+.paper-stat {
+  text-align: center;
+  padding: 6px;
+}
+.paper-stat-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  color: var(--muted);
+}
+.paper-stat-value {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0 2px;
+}
+.paper-stat-sub { font-size: 11px; }
+.bull-row { background: rgba(34,197,94,0.04); }
+.bear-row { background: rgba(239,68,68,0.04); }
+
+/* Decisions today — visibility layer */
+.decisions-panel { margin-top: 18px; }
+.decisions-h {
+  display: flex; align-items: baseline; justify-content: space-between;
+  margin-bottom: 8px;
+}
+.decisions-h h3 { margin: 0; font-size: 14px; }
+.dec-toggle {
+  background: var(--panel-2); color: var(--muted);
+  border: 1px solid var(--border); border-radius: 4px;
+  font-size: 11px; padding: 4px 9px; cursor: pointer;
+}
+.dec-toggle:hover { color: var(--text); }
+
+.dec-buckets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dec-bucket {
+  display: inline-block; padding: 2px 8px;
+  background: rgba(239,68,68,0.06); border: 1px solid rgba(239,68,68,0.20);
+  border-radius: 4px; font-size: 11px; color: var(--text-soft);
+}
+.dec-bucket strong { color: var(--bear); font-weight: 700; margin-left: 3px; }
+
+/* Collapsed by default — show first 8 rows only; .open reveals the rest */
+.dec-list { max-height: 220px; overflow: hidden; transition: max-height 0.25s; }
+.dec-list.open { max-height: 800px; overflow-y: auto; }
+.dec-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dec-table th {
+  text-align: left; padding: 6px 8px; font-size: 10px;
+  color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px;
+  border-bottom: 1px solid var(--border); position: sticky; top: 0;
+  background: var(--panel);
+}
+.dec-table td {
+  padding: 6px 8px; border-bottom: 1px solid var(--border-soft);
+  vertical-align: middle;
+}
+.dec-took    td { background: rgba(34,197,94,0.04); }
+.dec-skipped td { color: var(--text-soft); }
+.dec-pill {
+  display: inline-block; padding: 1px 7px;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.4px;
+  border-radius: 3px;
+}
+.dec-take { background: rgba(34,197,94,0.18); color: var(--bull); }
+.dec-skip { background: rgba(239,68,68,0.10); color: var(--bear); }
+</style>
+
+{% endblock %}

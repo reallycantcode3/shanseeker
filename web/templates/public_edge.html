@@ -1,0 +1,73 @@
+{% extends "public_base.html" %}
+{% block title %}Edge — Mimir{% endblock %}
+{% block content %}
+
+<h2 style="margin-bottom: 4px;">⚖ Edge Scoreboard</h2>
+<div class="muted" style="font-size: 12px; margin-bottom: 18px;">
+  Every signal type, forward-measured against real price action. Ranked by expectancy.
+  n = resolved sample size. Wilson lower-bound is the honest win-rate floor for small samples.
+</div>
+
+{% macro signal_table(rows, title) %}
+<div class="public-card">
+  <div style="font-weight: 700; margin-bottom: 10px;">{{ title }}</div>
+  {% if not rows %}
+    <div class="muted" style="font-size: 12px;">No data yet.</div>
+  {% else %}
+    <div style="overflow-x: auto;">
+    <table style="width:100%; border-collapse: collapse; font-size: 12px;">
+      <thead>
+        <tr style="text-align: left; color: var(--muted);">
+          <th style="padding: 6px 8px;">Setup</th>
+          <th style="padding: 6px 8px;">Dir</th>
+          <th style="padding: 6px 8px; text-align:right;">n</th>
+          <th style="padding: 6px 8px; text-align:right;">Win%</th>
+          <th style="padding: 6px 8px; text-align:right;">Win LB</th>
+          <th style="padding: 6px 8px; text-align:right;">avg MFE</th>
+          <th style="padding: 6px 8px; text-align:right;">avg MAE</th>
+          <th style="padding: 6px 8px; text-align:right;">MFE:MAE</th>
+          <th style="padding: 6px 8px;">Conf</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for r in rows %}
+        <tr style="border-top: 1px solid rgba(255,255,255,0.04);">
+          <td style="padding: 6px 8px;">{{ r.subtype }}</td>
+          <td style="padding: 6px 8px;">
+            {% if r.direction == 'bullish' %}<span class="pill pill-bull">▲</span>
+            {% elif r.direction == 'bearish' %}<span class="pill pill-bear">▼</span>
+            {% else %}—{% endif %}
+          </td>
+          <td style="padding: 6px 8px; text-align:right;">{{ r.n }}</td>
+          <td style="padding: 6px 8px; text-align:right;">{{ (r.win_rate * 100)|round(0)|int }}%</td>
+          <td style="padding: 6px 8px; text-align:right;">{{ (r.win_rate_lb * 100)|round(0)|int }}%</td>
+          <td style="padding: 6px 8px; text-align:right;">{{ "%+.2f"|format(r.avg_mfe or 0) }}</td>
+          <td style="padding: 6px 8px; text-align:right;">{{ "%+.2f"|format(r.avg_mae or 0) }}</td>
+          <td style="padding: 6px 8px; text-align:right;">{% if r.mfe_mae_ratio %}{{ "%.2f"|format(r.mfe_mae_ratio) }}{% else %}—{% endif %}</td>
+          <td style="padding: 6px 8px;"><span class="muted">{{ r.confidence }}</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{{ signal_table(report.daytrade_setups, "Day-trade setups (0-3 DTE)") }}
+{{ signal_table(report.flow_alerts,     "Flow alerts (MEGA / grenade tiers)") }}
+{{ signal_table(report.swing_setups,    "Swing setups (1-4 week, incl. ICT displacement)") }}
+{{ signal_table(report.premarket_picks, "Premarket picks") }}
+
+<div class="public-card" style="margin-top: 14px;">
+  <div style="font-weight: 700; margin-bottom: 6px; font-size: 13px;">How to read this</div>
+  <div style="font-size: 12px; line-height: 1.7; color: var(--muted);">
+    <strong>n</strong> = number of resolved signals.
+    <strong>Win LB</strong> = Wilson lower-bound — the honest "given small n, what's the worst plausible win rate?" floor.
+    <strong>MFE:MAE</strong> = max favorable excursion vs max adverse excursion. <em>This is the real edge metric</em> —
+    a 90% win-rate setup with 0.4 MFE:MAE loses money over time.
+    Anything with n &lt; 30 should be treated as a rumor.
+  </div>
+</div>
+
+{% endblock %}

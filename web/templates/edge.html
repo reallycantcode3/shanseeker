@@ -1,0 +1,225 @@
+{% extends "base.html" %}
+{% block title %}Signal Edge — Mimir{% endblock %}
+{% block content %}
+
+<div class="journal-header">
+  <h1 style="margin:0;">Signal Edge</h1>
+  <div class="muted journal-subtitle">
+    The feedback loop — does any of our signal generation actually work?
+    Forward outcomes across every signal type, with sample-size honesty.
+  </div>
+</div>
+
+{# ===== HEADLINE ===== #}
+<div class="hero-scorecard">
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Total signals tracked</div>
+    <div class="scorecard-value">{{ report.total_tracked }}</div>
+    <div class="scorecard-detail">across 4 signal types</div>
+  </div>
+  {% if report.best %}
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Best edge (n≥5)</div>
+    <div class="scorecard-value bull" style="font-size:18px;">{{ report.best.subtype }}</div>
+    <div class="scorecard-detail">{{ "%.0f"|format(report.best.win_rate * 100) }}% win · lb {{ "%.0f"|format(report.best.win_rate_lb * 100) }}% · n={{ report.best.n }}</div>
+  </div>
+  {% endif %}
+  {% if report.worst %}
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Weakest edge (n≥5)</div>
+    <div class="scorecard-value bear" style="font-size:18px;">{{ report.worst.subtype }}</div>
+    <div class="scorecard-detail">{{ "%.0f"|format(report.worst.win_rate * 100) }}% win · lb {{ "%.0f"|format(report.worst.win_rate_lb * 100) }}% · n={{ report.worst.n }}</div>
+  </div>
+  {% endif %}
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Divergence flags</div>
+    <div class="scorecard-value {% if report.divergences %}bear{% endif %}">{{ report.divergences|length }}</div>
+    <div class="scorecard-detail">live vs lab thesis</div>
+  </div>
+</div>
+
+{% if report.divergences %}
+<div class="panel" style="background:rgba(239,68,68,0.07); border-color:rgba(239,68,68,0.35); margin-bottom:14px;">
+  <strong class="bear">⚠ Reality check:</strong>
+  {% for d in report.divergences %}
+  <div style="font-size:12px; margin-top:4px;">
+    <strong>{{ d.subtype|upper }}</strong> flow alerts: lab implied <strong>+{{ "%.0f"|format(d.lab_expected) }}%</strong> but live avg peak is <strong class="bear">{{ "%+.1f"|format(d.avg_mfe) }}%</strong> ({{ "%+.0f"|format(d.divergence) }} pts off). The backtest was theoretical best-case.
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="panel" style="margin-bottom:14px; font-size:11px;" class="muted">
+  <span class="muted">
+    <strong>How to read this:</strong> <strong>Win rate</strong> = target/T1 reached.
+    <strong>lb</strong> = Wilson 95% lower bound — the honest floor given sample size (small n → low lb, don't trust yet).
+    <strong>MFE/MAE</strong> = max favorable / adverse excursion (exit-agnostic). <strong>MFE:MAE ≥ 1.5</strong> is a tradeable signal.
+    Confidence: <em>anecdotal</em> &lt;10 · <em>emerging</em> &lt;30 · <em>solid</em> &lt;100 · <em>strong</em> 100+.
+  </span>
+</div>
+
+{# ===== SECTION MACRO ===== #}
+{% macro edge_table(title, rows, unit_note) %}
+<div class="panel" style="margin-bottom:14px;">
+  <h3 class="panel-h3">{{ title }} <span class="muted" style="font-weight:400; text-transform:none; letter-spacing:0;">{{ unit_note }}</span></h3>
+  {% if rows %}
+  <table class="clean-table">
+    <thead>
+      <tr>
+        <th>Signal</th><th>Dir</th><th>N</th><th>Win</th><th>Win (lb)</th>
+        <th>Avg MFE</th><th>Avg MAE</th><th>MFE:MAE</th><th>Conf</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td><strong>{{ r.subtype }}</strong></td>
+        <td>
+          {% if r.direction == 'bullish' %}<span class="bull">▲</span>
+          {% elif r.direction == 'bearish' %}<span class="bear">▼</span>
+          {% else %}<span class="muted">{{ r.direction }}</span>{% endif %}
+        </td>
+        <td>{{ r.n }}{% if r.finalized_n is defined and r.finalized_n < r.n %} <span class="muted" style="font-size:9px;">({{ r.finalized_n }}f)</span>{% endif %}</td>
+        <td class="{% if r.win_rate >= 0.5 %}bull{% elif r.win_rate < 0.3 %}bear{% endif %}">{{ "%.0f"|format(r.win_rate * 100) }}%</td>
+        <td class="muted">{{ "%.0f"|format(r.win_rate_lb * 100) }}%</td>
+        <td class="{% if (r.avg_mfe or 0) > 0 %}bull{% endif %}">{{ "%+.2f"|format(r.avg_mfe or 0) }}%</td>
+        <td class="{% if r.avg_mae is not none %}bear{% else %}muted{% endif %}">{% if r.avg_mae is not none %}{{ "%+.2f"|format(r.avg_mae) }}%{% else %}—{% endif %}</td>
+        <td>
+          {% if r.mfe_mae_ratio is defined and r.mfe_mae_ratio %}
+            <span class="{% if r.mfe_mae_ratio >= 1.5 %}bull{% elif r.mfe_mae_ratio < 1 %}bear{% endif %}">{{ "%.1f"|format(r.mfe_mae_ratio) }}</span>
+          {% else %}—{% endif %}
+        </td>
+        <td><span class="conf-pill conf-{{ r.confidence|replace(' ', '-') }}">{{ r.confidence }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="muted" style="font-size:12px;">No data yet. Signals get recorded as scans run and the collector tracks them forward.</div>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{# ===== DAY-TRADE SETUPS ===== #}
+{{ edge_table("🎯 Day-trade setups", report.daytrade_setups, "— underlying % · from alerts_log (0-3 DTE)") }}
+
+{# ===== FLOW ALERTS (premium-based, different unit) ===== #}
+<div class="panel" style="margin-bottom:14px;">
+  <h3 class="panel-h3">💥 Flow alerts <span class="muted" style="font-weight:400; text-transform:none; letter-spacing:0;">— option premium % · win = T1 (+25%) · from alert_journal</span></h3>
+  {% if report.flow_alerts %}
+  <table class="clean-table">
+    <thead>
+      <tr><th>Tier</th><th>N</th><th>Win (T1)</th><th>Win (lb)</th><th>Avg peak</th><th>Best</th><th>Lab said</th><th>Conf</th></tr>
+    </thead>
+    <tbody>
+      {% for r in report.flow_alerts %}
+      <tr>
+        <td><span class="tier-pill {{ r.subtype }}">{{ '💎 MEGA' if r.subtype == 'mega' else '💥 GRENADE' }}</span></td>
+        <td>{{ r.n }}</td>
+        <td class="{% if r.win_rate >= 0.4 %}bull{% elif r.win_rate < 0.2 %}bear{% endif %}">{{ "%.0f"|format(r.win_rate * 100) }}%</td>
+        <td class="muted">{{ "%.0f"|format(r.win_rate_lb * 100) }}%</td>
+        <td class="{% if (r.avg_mfe or 0) >= 25 %}bull{% elif (r.avg_mfe or 0) < 10 %}bear{% endif %}">{{ "%+.1f"|format(r.avg_mfe or 0) }}%</td>
+        <td class="bull">{{ "%+.1f"|format(r.best or 0) }}%</td>
+        <td class="muted">{% if r.lab_expected %}+{{ "%.0f"|format(r.lab_expected) }}%{% else %}—{% endif %}</td>
+        <td><span class="conf-pill conf-{{ r.confidence|replace(' ', '-') }}">{{ r.confidence }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="muted" style="font-size:12px;">No finalized flow alerts yet.</div>
+  {% endif %}
+</div>
+
+{# ===== SWING SETUPS ===== #}
+{{ edge_table("🗓 Swing setups", report.swing_setups, "— underlying % · 1-4 wk horizon · from signal_outcomes") }}
+
+{# ===== PREMARKET PICKS ===== #}
+{{ edge_table("🔥 Premarket hot-adds", report.premarket_picks, "— underlying % · intraday · from signal_outcomes") }}
+
+{# ===== VANNA CONFLUENCE (experiment) ===== #}
+<div class="panel" style="margin-bottom:14px;">
+  <h3 class="panel-h3">🌀 Vanna confluence <span class="muted" style="font-weight:400; text-transform:none; letter-spacing:0;">— EXPERIMENT: do Vanna-confirmed setups outperform? 0-7 DTE posture</span></h3>
+  {% if report.vanna_confluence %}
+  <table class="clean-table">
+    <thead><tr><th>Vanna</th><th>N</th><th>Win</th><th>Win (lb)</th><th>Avg MFE</th><th>Avg MAE</th><th>MFE:MAE</th><th>Conf</th></tr></thead>
+    <tbody>
+      {% for v in report.vanna_confluence %}
+      <tr>
+        <td>
+          {% if v.vanna_agreement == 'confirms' %}<span class="agree-pill agrees">✓ Confirms</span>
+          {% elif v.vanna_agreement == 'opposes' %}<span class="agree-pill opposes">✗ Opposes</span>
+          {% else %}<span class="muted">— neutral</span>{% endif %}
+        </td>
+        <td>{{ v.n }}</td>
+        <td class="{% if v.win_rate >= 0.5 %}bull{% endif %}">{{ "%.0f"|format(v.win_rate * 100) }}%</td>
+        <td class="muted">{{ "%.0f"|format(v.win_rate_lb * 100) }}%</td>
+        <td class="{% if (v.avg_mfe or 0) > 0 %}bull{% endif %}">{{ "%+.2f"|format(v.avg_mfe or 0) }}%</td>
+        <td class="bear">{{ "%+.2f"|format(v.avg_mae or 0) }}%</td>
+        <td>{% if v.mfe_mae_ratio %}<span class="{% if v.mfe_mae_ratio >= 1.1 %}bull{% elif v.mfe_mae_ratio < 1 %}bear{% endif %}">{{ "%.2f"|format(v.mfe_mae_ratio) }}</span>{% else %}—{% endif %}</td>
+        <td><span class="conf-pill conf-{{ v.confidence|replace(' ', '-') }}">{{ v.confidence }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="muted" style="font-size:11px; margin-top:8px;">
+    Read: if <strong>Confirms</strong> shows a higher MFE:MAE than <strong>Opposes</strong> across a real sample, Vanna earns its place as a confluence filter. Tagging began 2026-05-20 — needs a few weeks of live setups to judge.
+  </div>
+  {% else %}
+  <div class="muted" style="font-size:12px;">
+    No Vanna-tagged setups yet. Tagging starts when the collector runs with <code>vanna_confluence</code> wired (it caches 0-7 DTE posture per ticker and tags each fired setup). Come back after a few sessions.
+  </div>
+  {% endif %}
+</div>
+
+<style>
+.journal-header { margin-bottom: 14px; }
+.journal-subtitle { font-size: 12px; margin-top: 3px; }
+.hero-scorecard {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px; margin-bottom: 14px;
+}
+.scorecard-tile {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 6px; padding: 12px 14px;
+}
+.scorecard-label {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.7px;
+  color: var(--muted-text, #94a3b8); margin-bottom: 4px;
+}
+.scorecard-value { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.scorecard-detail { font-size: 10px; color: var(--muted-text, #94a3b8); margin-top: 2px; }
+
+.panel-h3 {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.7px;
+  margin: 0 0 8px 0; color: var(--text);
+}
+.clean-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.clean-table th {
+  text-align: left; font-weight: 600; font-size: 10px;
+  text-transform: uppercase; letter-spacing: 0.5px;
+  color: var(--muted-text, #94a3b8);
+  padding: 4px 8px; border-bottom: 1px solid var(--border);
+}
+.clean-table td {
+  padding: 5px 8px; font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid rgba(148,163,184,0.07);
+}
+.clean-table tbody tr:last-child td { border-bottom: none; }
+
+.tier-pill { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; }
+.tier-pill.mega { background: rgba(167,139,250,0.18); color: #c4b5fd; border:1px solid rgba(167,139,250,0.4); }
+.tier-pill.grenade { background: rgba(245,158,11,0.18); color: #fbbf24; border:1px solid rgba(245,158,11,0.4); }
+
+.conf-pill {
+  display: inline-block; padding: 1px 7px; border-radius: 8px;
+  font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px;
+}
+.conf-pill.conf-no-data   { background: var(--panel-2); color: var(--muted-text, #94a3b8); }
+.conf-pill.conf-anecdotal { background: rgba(239,68,68,0.15); color: #f87171; }
+.conf-pill.conf-emerging  { background: rgba(251,191,36,0.15); color: #fbbf24; }
+.conf-pill.conf-solid     { background: rgba(34,197,94,0.15); color: #4ade80; }
+.conf-pill.conf-strong    { background: rgba(34,197,94,0.28); color: #4ade80; }
+</style>
+
+{% endblock %}

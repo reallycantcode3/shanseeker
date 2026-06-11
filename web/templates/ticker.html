@@ -1,0 +1,1392 @@
+{% extends "base.html" %}
+{% block title %}{{ ticker }} — Mimir{% endblock %}
+{% block content %}
+
+<!-- ============ AI EXPLAIN (Claude plain-English read) ============ -->
+<div class="panel ai-explain-panel" id="ai-explain-panel" style="display:none; border-left:3px solid #a78bfa; margin-bottom:12px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+    <div style="font-weight:700; font-size:13px;">🧠 Explain {{ ticker }} <span class="muted" style="font-weight:400; font-size:11px;">— Claude's plain-English read of the live setup</span></div>
+    <div style="display:flex; gap:6px;">
+      <button class="ai-btn" id="ai-explain-btn" onclick="explainTicker()">Explain this</button>
+      <button class="ai-btn ai-btn-rod" id="ai-rod-btn" onclick="askMimirRestOfDay()" title="Mid-session rest-of-day analysis with road map + bull/bear cases">🤖 Ask Mimir</button>
+    </div>
+  </div>
+  <div id="ai-explain-output" class="ai-explain-output" style="display:none;"></div>
+  <div id="ai-explain-meta" class="muted" style="font-size:10px; margin-top:6px; display:none;"></div>
+
+  <!-- Separate panel for the rest-of-day analysis (longer, structured) -->
+  <div id="ai-rod-output" class="ai-explain-output ai-rod-output" style="display:none; margin-top:14px;"></div>
+  <div id="ai-rod-meta" class="muted" style="font-size:10px; margin-top:6px; display:none;"></div>
+</div>
+<style>
+.ai-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+  padding: 5px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600; }
+.ai-btn:hover { border-color: #a78bfa; color: #c4b5fd; }
+.ai-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ai-btn-rod { background: rgba(167,139,250,0.18); border-color: rgba(167,139,250,0.45); color: #c4b5fd; }
+.ai-btn-rod:hover { background: rgba(167,139,250,0.28); }
+.ai-explain-output { margin-top: 10px; padding: 12px 14px; background: rgba(167,139,250,0.06);
+  border: 1px solid rgba(167,139,250,0.25); border-radius: 5px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
+.ai-rod-output {
+  background: rgba(167,139,250,0.10);
+  border: 1px solid rgba(167,139,250,0.40);
+  font-size: 13.5px;
+}
+.ai-rod-output strong { color: #c4b5fd; }
+</style>
+<script>
+(function aiExplainInit() {
+  fetch('/api/ai/status').then(r => r.json()).then(d => {
+    if (d.available) document.getElementById('ai-explain-panel').style.display = 'block';
+  }).catch(() => {});
+  // Show cached explanation if present
+  fetch('/api/ai/latest/explain?ticker={{ ticker }}').then(r => r.json()).then(d => {
+    if (d && d.text) {
+      const out = document.getElementById('ai-explain-output');
+      const meta = document.getElementById('ai-explain-meta');
+      out.style.display = 'block'; out.textContent = d.text;
+      meta.style.display = 'block';
+      const ago = d.created_at ? Math.round((Date.now()/1000 - d.created_at)/60) : null;
+      meta.textContent = `cached${ago != null ? ' · ' + ago + 'm ago' : ''} · click for fresh`;
+    }
+  }).catch(() => {});
+})();
+async function explainTicker() {
+  const btn = document.getElementById('ai-explain-btn');
+  const out = document.getElementById('ai-explain-output');
+  const meta = document.getElementById('ai-explain-meta');
+  btn.disabled = true; const orig = btn.textContent; btn.textContent = '⏳ reading…';
+  out.style.display = 'block'; out.textContent = 'Synthesizing…'; meta.style.display = 'none';
+  try {
+    const r = await fetch('/api/ai/explain/{{ ticker }}', {method: 'POST'});
+    const d = await r.json();
+    if (!r.ok) { out.textContent = '⚠ ' + (d.error || 'failed'); }
+    else {
+      out.textContent = d.text;
+      meta.style.display = 'block';
+      meta.textContent = `${d.model} · ${d.input_tokens} in / ${d.output_tokens} out · ~$${(d.cost_usd||0).toFixed(4)}`;
+    }
+  } catch (e) { out.textContent = '⚠ error: ' + e; }
+  btn.disabled = false; btn.textContent = orig;
+}
+
+// Rest-of-day analysis — the longer, structured "Mimir" call
+async function askMimirRestOfDay() {
+  const btn = document.getElementById('ai-rod-btn');
+  const out = document.getElementById('ai-rod-output');
+  const meta = document.getElementById('ai-rod-meta');
+  btn.disabled = true; const orig = btn.textContent;
+  btn.textContent = '⏳ thinking…';
+  out.style.display = 'block';
+  out.textContent = 'Mimir is reading the board…';
+  meta.style.display = 'none';
+  try {
+    const r = await fetch('/api/ai/rest-of-day/{{ ticker }}', {method: 'POST'});
+    const d = await r.json();
+    if (!r.ok) { out.textContent = '⚠ ' + (d.error || 'failed'); }
+    else {
+      // Render basic **markdown** → <strong> for bold headers in the response
+      const html = (d.text || '').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      out.innerHTML = html;
+      meta.style.display = 'block';
+      const cached = d.cached ? ' · 🔁 cached <15m' : '';
+      meta.textContent = `${d.model||''} · ${d.input_tokens||0} in / ${d.output_tokens||0} out · ~$${(d.cost_usd||0).toFixed(4)}${cached}`;
+    }
+  } catch (e) { out.textContent = '⚠ error: ' + e; }
+  btn.disabled = false; btn.textContent = orig;
+}
+</script>
+
+<!-- ============ HEADER (Trade Lab style) ============ -->
+<div class="lab-header" id="lab-header-live" data-ticker="{{ ticker }}">
+  <div class="lab-header-main">
+    <div class="lab-title-row">
+      <div>
+        <div class="lab-ticker">{{ ticker }}</div>
+        <div class="lab-subtitle muted">
+          GEX snap {{ analysis.as_of[:19].replace("T", " ") }} UTC
+          <span id="lab-live-age" class="lab-live-age"></span>
+        </div>
+      </div>
+      <div class="lab-price-block">
+        <div class="lab-price" id="lab-live-price">${{ "%.2f"|format(analysis.spot_price) }}</div>
+        {% if header_stats.change_dollar is not none %}
+        <div id="lab-live-change" class="lab-change {% if header_stats.change_dollar >= 0 %}bull{% else %}bear{% endif %}">
+          {{ "%+.2f"|format(header_stats.change_dollar) }}
+          ({{ "%+.2f"|format(header_stats.change_pct) }}%)
+        </div>
+        {% else %}
+        <div id="lab-live-change" class="lab-change muted">vs prev close: —</div>
+        {% endif %}
+      </div>
+    </div>
+    <div class="lab-pills">
+      <span class="lab-pill bias bias-{{ targets.bias }}">
+        {% if targets.bias == 'bullish' %}🐂 BULL{% elif targets.bias == 'bearish' %}🐻 BEAR{% else %}⚖ NEUTRAL{% endif %}
+      </span>
+      <span class="lab-pill heat heat-{{ analysis.regime_strength }}">
+        {% if analysis.regime_strength == 'extreme' %}🔥 BLAZING{% elif analysis.regime_strength == 'strong' %}🔥 HOT{% elif analysis.regime_strength == 'moderate' %}♨ WARM{% else %}❄ COOL{% endif %}
+      </span>
+      <span class="lab-pill grade">{{ header_stats.grade }} GRADE</span>
+      <span class="lab-pill regime regime-{{ analysis.regime }}">
+        {{ analysis.regime|upper }} GAMMA
+      </span>
+    </div>
+  </div>
+  <div class="lab-grade-circle">
+    <svg viewBox="0 0 80 80" width="80" height="80">
+      <circle cx="40" cy="40" r="34" stroke="rgba(76, 175, 239, 0.15)" stroke-width="4" fill="none"/>
+      <circle cx="40" cy="40" r="34" stroke="#4cafef" stroke-width="4" fill="none"
+              stroke-dasharray="{{ "%.1f"|format(header_stats.top_conf * 2.136) }} 213.6"
+              stroke-linecap="round" transform="rotate(-90 40 40)"/>
+      <text x="40" y="48" text-anchor="middle" font-size="24" font-weight="700" fill="#e6edf7">{{ header_stats.top_conf }}</text>
+    </svg>
+  </div>
+</div>
+
+<!-- THESIS BLOCKQUOTE -->
+<div class="lab-thesis lab-thesis-{{ targets.bias }}">
+  <div class="lab-thesis-label">THESIS</div>
+  <div class="lab-thesis-text">"{{ targets.thesis }}. {{ targets.bias_reasoning }}"</div>
+</div>
+
+<!-- ============ REVERSAL BANNER ============ -->
+{% set _rev = (setups | selectattr('setup_type', 'in', ('level_rejection', 'failed_break', 'neg_gex_reversal', 'flip_proximity')) | list) %}
+{% if _rev and _rev[0].confidence >= 65 %}
+{% set r = _rev[0] %}
+{% if r.setup_type == 'level_rejection' %}{% set _rev_kind = 'REVERSAL' %}
+{% elif r.setup_type == 'failed_break' %}{% set _rev_kind = 'FAILED BREAK' %}
+{% elif r.setup_type == 'neg_gex_reversal' %}{% set _rev_kind = 'NEG-GEX REVERSAL' %}
+{% elif r.setup_type == 'flip_proximity' %}{% set _rev_kind = 'FLIP RISK' %}
+{% else %}{% set _rev_kind = 'REVERSAL' %}{% endif %}
+<div class="rev-banner rev-{{ r.direction }}">
+  <div class="rev-icon">🔄</div>
+  <div class="rev-body">
+    <div class="rev-title">
+      {{ _rev_kind }} — <span class="rev-dir">{{ r.direction|upper }}</span>
+      <span class="rev-strike">${{ "%.2f"|format(r.target_strike) }}</span>
+      <span class="rev-conf">conf {{ r.confidence }}</span>
+    </div>
+    <div class="rev-thesis muted">{{ r.thesis }}</div>
+    <div class="rev-reasons">
+      {% for reason in r.reasons[:3] %}<span class="rev-reason">{{ reason }}</span>{% endfor %}
+    </div>
+  </div>
+</div>
+
+{# Trade Idea — actionable contract recommendation derived from the top reversal setup #}
+{% if r.trade_idea %}
+{% set ti = r.trade_idea %}
+<div class="ti-banner ti-{{ r.direction }}">
+  <div class="ti-action-block">
+    <div class="ti-action">{{ ti.action }}</div>
+    <div class="ti-fast">{{ ti.fast_thesis }}</div>
+    <div class="ti-moneyness muted">{{ ti.moneyness }} · {{ ti.dte_label }} · {{ ti.delta_band }}</div>
+  </div>
+  <div class="ti-levels">
+    {% if ti.target_1 %}
+    <div class="ti-cell ti-target">
+      <div class="ti-cell-label">TARGET 1</div>
+      <div class="ti-cell-value">${{ "%.2f"|format(ti.target_1) }}</div>
+      <div class="ti-cell-sub muted">{{ "%+.2f"|format(ti.target_1_distance_pct) }}%</div>
+    </div>
+    {% endif %}
+    {% if ti.target_2 %}
+    <div class="ti-cell ti-target2">
+      <div class="ti-cell-label">TARGET 2</div>
+      <div class="ti-cell-value">${{ "%.2f"|format(ti.target_2) }}</div>
+    </div>
+    {% endif %}
+    {% if ti.stop_underlying %}
+    <div class="ti-cell ti-stop">
+      <div class="ti-cell-label">STOP</div>
+      <div class="ti-cell-value">${{ "%.2f"|format(ti.stop_underlying) }}</div>
+      <div class="ti-cell-sub muted">{{ "%+.2f"|format(ti.stop_distance_pct) }}%</div>
+    </div>
+    {% endif %}
+    {% if ti.risk_reward %}
+    <div class="ti-cell ti-rr">
+      <div class="ti-cell-label">R:R</div>
+      <div class="ti-cell-value {% if ti.risk_reward >= 2 %}bull{% elif ti.risk_reward < 1 %}bear{% endif %}">{{ "%.2f"|format(ti.risk_reward) }}</div>
+    </div>
+    {% endif %}
+  </div>
+  <div class="ti-footer">
+    <div class="ti-rationale muted"><strong>Why this strike:</strong> {{ ti.rationale }}</div>
+    <div class="ti-risk muted"><strong>Watch out:</strong> {{ ti.risk_note }}</div>
+    <div class="ti-size muted"><strong>Size:</strong> {{ ti.sizing_note }} · Hold: {{ ti.hold_horizon }}</div>
+  </div>
+</div>
+{% endif %}
+{% endif %}
+
+<!-- ============ KEY LEVELS STRIP (where am I right now?) ============ -->
+{% if key_levels %}
+<div class="kl-strip">
+  <div class="kl-label">KEY LEVELS</div>
+  <div class="kl-chips">
+  {% for l in key_levels[:10] %}
+  {% set near_class = 'kl-near' if (l.dist_bps|abs) <= 25 else ('kl-mid' if (l.dist_bps|abs) <= 100 else '') %}
+  {% set tier_class = 'kl-premium' if l.tier == 'premium' else '' %}
+  <div class="kl-chip kl-cat-{{ l.category }} kl-{{ l.role }} {{ near_class }} {{ tier_class }}" title="{{ l.note }}">
+    {% if l.tier == 'premium' %}<span class="kl-star">⭐</span>{% endif %}
+    <span class="kl-name">{{ l.name }}</span>
+    <span class="kl-price">${{ "%.2f"|format(l.price) }}</span>
+    <span class="kl-bps {% if l.dist_bps >= 0 %}kl-up{% else %}kl-down{% endif %}">{{ '+' if l.dist_bps >= 0 else '' }}{{ l.dist_bps }}bps</span>
+  </div>
+  {% endfor %}
+  </div>
+  {% if near_levels %}
+  <div class="kl-near-summary muted">
+    ⚠ At/near: {{ near_levels | map(attribute='name') | join(' · ') }}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- ============ CONTRACT PLAYBOOK (always-visible legend, live signals) ============ -->
+{% set _top_horizon = setups[0].horizon if setups else None %}
+{% set _best_by_horizon = {} %}
+{% for s in setups %}
+  {% if s.horizon not in _best_by_horizon %}
+    {% set _ = _best_by_horizon.update({s.horizon: s}) %}
+  {% endif %}
+{% endfor %}
+<div class="contract-playbook">
+  {% for g in all_contract_guides() %}
+  {% set sig = _best_by_horizon.get(g.key) %}
+  <div class="cp-card tone-{{ g.tone }} {% if _top_horizon == g.key %}active{% endif %}">
+    <div class="cp-head">
+      <span class="cp-title">{{ g.emoji }} {{ g.long_label }}</span>
+      <span class="dte-pill dte-pill-{{ g.tone }}">{{ g.label }}</span>
+    </div>
+    {% if sig %}
+    <div class="cp-signal">
+      <div class="cp-signal-strike {{ sig.direction }}">
+        {% if sig.direction == 'bullish' %}🐂{% else %}🐻{% endif %}
+        ${{ "%.2f"|format(sig.target_strike) if sig.target_strike else "—" }}
+        <span class="cp-signal-type muted">{{ sig.setup_type|replace('_', ' ') }}</span>
+      </div>
+      <div class="cp-signal-conf conf-{% if sig.confidence >= 80 %}hi{% elif sig.confidence >= 70 %}md{% elif sig.confidence >= 60 %}lo{% else %}xl{% endif %}">
+        {{ sig.confidence }}<span class="cp-conf-denom">/100</span>
+      </div>
+    </div>
+    <div class="cp-signal-bar-wrap">
+      <div class="cp-signal-bar conf-bar-{% if sig.confidence >= 80 %}hi{% elif sig.confidence >= 70 %}md{% elif sig.confidence >= 60 %}lo{% else %}xl{% endif %}"
+           style="width: {{ sig.confidence }}%;"></div>
+    </div>
+    {% else %}
+    <div class="cp-signal cp-signal-empty">
+      <span class="muted">— no qualifying signal</span>
+    </div>
+    {% endif %}
+    <div class="cp-line"><span class="cp-k">DTE</span>{{ g.dte }}</div>
+    <div class="cp-line"><span class="cp-k">Delta</span>{{ g.delta }}</div>
+    <div class="cp-line"><span class="cp-k">Hold</span>{{ g.hold }}</div>
+    <div class="cp-line"><span class="cp-k">Size</span>{{ g.size }}</div>
+    <div class="cp-blurb">{{ g.blurb }}</div>
+  </div>
+  {% endfor %}
+</div>
+
+<!-- ============ GEX MAP (spot-anchored walls + PTs) ============ -->
+{% if levels and (levels.resistances or levels.supports or levels.king_node) %}
+{% set pt_lookup = {} %}
+{% if targets.primary_target %}{% set _ = pt_lookup.update({targets.primary_target: 'PT1'}) %}{% endif %}
+{% if targets.secondary_target %}{% set _ = pt_lookup.update({targets.secondary_target: 'PT2'}) %}{% endif %}
+{% if targets.key_support %}{% set _ = pt_lookup.update({targets.key_support: 'SL'}) %}{% endif %}
+{% set spot = analysis.spot_price %}
+{% set _all_levels = (levels.resistances|list) + (levels.supports|list) %}
+{% if levels.king_node %}{% set _all_levels = _all_levels + [levels.king_node] %}{% endif %}
+{% set _max_gex = (_all_levels|map(attribute='net_gex')|map('abs')|max) if _all_levels else 1 %}
+
+<div class="panel gex-map-panel">
+  <div class="lab-section-head">
+    <h2 style="margin:0;">🎯 GEX Map <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— weekly walls vs spot, with price targets</span></h2>
+    <div class="gex-map-legend muted">
+      <span><span class="gex-dot pos"></span> +GEX (call wall · resistance/magnet up)</span>
+      <span><span class="gex-dot neg"></span> -GEX (put wall · support/accelerator down)</span>
+    </div>
+  </div>
+
+  <div class="gex-map">
+    {# Build a unified sorted list: resistances (highest first) → spot → supports (closest first to farthest) #}
+    {% set rows = [] %}
+    {% for lvl in levels.resistances %}
+      {% set _ = rows.append({'lvl': lvl, 'side': 'above'}) %}
+    {% endfor %}
+    {% if levels.king_node %}
+      {% set king_already = false %}
+      {% for r in rows %}{% if r.lvl.strike == levels.king_node.strike %}{% set king_already = true %}{% endif %}{% endfor %}
+      {% if not king_already %}{% set _ = rows.append({'lvl': levels.king_node, 'side': levels.king_node.side}) %}{% endif %}
+    {% endif %}
+    {% set rows = rows|sort(attribute='lvl.strike', reverse=True) %}
+
+    {# Resistances (above spot) #}
+    {% for row in rows %}
+      {% if row.lvl.strike > spot %}
+      {% set lvl = row.lvl %}
+      {% set comp = wall_comp.get(lvl.strike) if wall_comp else none %}
+      {% set pt_tag = pt_lookup.get(lvl.strike) %}
+      {% set bar_pct = (lvl.net_gex|abs / _max_gex * 100) if _max_gex else 0 %}
+      <div class="gex-row {{ 'pos' if lvl.net_gex > 0 else 'neg' }} above-spot {% if pt_tag %}is-pt{% endif %}">
+        <div class="gex-rank">
+          {% if lvl.rank == 'KING' %}<span class="gex-king">👑 KING</span>
+          {% else %}<span class="gex-rrank">{{ lvl.rank }}</span>{% endif %}
+        </div>
+        <div class="gex-strike-col">
+          <div class="gex-strike">${{ "%.2f"|format(lvl.strike) }}</div>
+          <div class="gex-dist muted">{{ "%+.2f"|format(lvl.distance_pct) }}%</div>
+        </div>
+        <div class="gex-bar-col">
+          <div class="gex-bar-track">
+            <div class="gex-bar-fill {{ 'pos' if lvl.net_gex > 0 else 'neg' }}" style="width:{{ bar_pct }}%;"></div>
+          </div>
+          <div class="gex-bar-label">{{ fmt_gex(lvl.net_gex) }}</div>
+        </div>
+        <div class="gex-meta">
+          {% if comp %}
+          <span class="dte-pill dte-pill-{{ 'weekly' if comp.horizon_class == 'weekly' else comp.horizon_class }}">
+            {{ '⚡ 0DTE' if comp.horizon_class == '0dte' else ('🗓 SWING' if comp.horizon_class == 'swing' else '📅 WEEK') }}
+          </span>
+          <span class="gex-comp-mini muted">{{ "%.0f"|format(comp.buckets[0].pct) }}% 0DTE</span>
+          {% endif %}
+        </div>
+        <div class="gex-tag">
+          {% if pt_tag %}<span class="pt-badge pt-{{ pt_tag|lower }}">🎯 {{ pt_tag }}</span>{% endif %}
+        </div>
+      </div>
+      {% endif %}
+    {% endfor %}
+
+    {# Spot divider #}
+    <div class="gex-spot-row">
+      <div class="gex-spot-rule"></div>
+      <div class="gex-spot-marker">
+        <span class="gex-spot-label">SPOT</span>
+        <span class="gex-spot-price">${{ "%.2f"|format(spot) }}</span>
+        {% if targets.bias %}
+        <span class="gex-spot-bias bias-{{ targets.bias }}">
+          {% if targets.bias == 'bullish' %}🐂 BULL{% elif targets.bias == 'bearish' %}🐻 BEAR{% else %}⚖ NEUTRAL{% endif %}
+        </span>
+        {% endif %}
+      </div>
+      <div class="gex-spot-rule"></div>
+    </div>
+
+    {# Supports (below spot) — closest first (highest strike first within the below-spot set) #}
+    {% set support_rows = [] %}
+    {% for lvl in levels.supports %}
+      {% set _ = support_rows.append({'lvl': lvl}) %}
+    {% endfor %}
+    {% if levels.king_node and levels.king_node.strike < spot %}
+      {% set king_already = false %}
+      {% for r in support_rows %}{% if r.lvl.strike == levels.king_node.strike %}{% set king_already = true %}{% endif %}{% endfor %}
+      {% if not king_already %}{% set _ = support_rows.append({'lvl': levels.king_node}) %}{% endif %}
+    {% endif %}
+    {% set support_rows = support_rows|sort(attribute='lvl.strike', reverse=True) %}
+    {% for row in support_rows %}
+      {% set lvl = row.lvl %}
+      {% set comp = wall_comp.get(lvl.strike) if wall_comp else none %}
+      {% set pt_tag = pt_lookup.get(lvl.strike) %}
+      {% set bar_pct = (lvl.net_gex|abs / _max_gex * 100) if _max_gex else 0 %}
+      <div class="gex-row {{ 'pos' if lvl.net_gex > 0 else 'neg' }} below-spot {% if pt_tag %}is-pt{% endif %}">
+        <div class="gex-rank">
+          {% if lvl.rank == 'KING' %}<span class="gex-king">👑 KING</span>
+          {% else %}<span class="gex-srank">{{ lvl.rank }}</span>{% endif %}
+        </div>
+        <div class="gex-strike-col">
+          <div class="gex-strike">${{ "%.2f"|format(lvl.strike) }}</div>
+          <div class="gex-dist muted">{{ "%+.2f"|format(lvl.distance_pct) }}%</div>
+        </div>
+        <div class="gex-bar-col">
+          <div class="gex-bar-track">
+            <div class="gex-bar-fill {{ 'pos' if lvl.net_gex > 0 else 'neg' }}" style="width:{{ bar_pct }}%;"></div>
+          </div>
+          <div class="gex-bar-label">{{ fmt_gex(lvl.net_gex) }}</div>
+        </div>
+        <div class="gex-meta">
+          {% if comp %}
+          <span class="dte-pill dte-pill-{{ 'weekly' if comp.horizon_class == 'weekly' else comp.horizon_class }}">
+            {{ '⚡ 0DTE' if comp.horizon_class == '0dte' else ('🗓 SWING' if comp.horizon_class == 'swing' else '📅 WEEK') }}
+          </span>
+          <span class="gex-comp-mini muted">{{ "%.0f"|format(comp.buckets[0].pct) }}% 0DTE</span>
+          {% endif %}
+        </div>
+        <div class="gex-tag">
+          {% if pt_tag %}<span class="pt-badge pt-{{ pt_tag|lower }}">🎯 {{ pt_tag }}</span>{% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+
+  {# PT summary line + thesis reasoning #}
+  <div class="gex-map-footer">
+    {% if targets.primary_target %}
+    <div class="gex-map-pt-row">
+      <span class="pt-badge pt-pt1">🎯 PT1</span>
+      <span class="pt-strike">${{ "%.2f"|format(targets.primary_target) }}</span>
+      <span class="muted">— {{ targets.primary_target_reasoning }}</span>
+    </div>
+    {% endif %}
+    {% if targets.secondary_target %}
+    <div class="gex-map-pt-row">
+      <span class="pt-badge pt-pt2">🎯 PT2</span>
+      <span class="pt-strike">${{ "%.2f"|format(targets.secondary_target) }}</span>
+      <span class="muted">— extension if PT1 breaks</span>
+    </div>
+    {% endif %}
+    {% if targets.key_support %}
+    <div class="gex-map-pt-row">
+      <span class="pt-badge pt-sl">🛡 SL</span>
+      <span class="pt-strike">${{ "%.2f"|format(targets.key_support) }}</span>
+      <span class="muted">— {{ targets.support_reasoning }}</span>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<!-- ============ ABSURD GEX Δ (what's growing/shrinking hard) ============ -->
+{% if per_exp_deltas %}
+<div class="panel absurd-panel">
+  <div class="lab-section-head">
+    <h2 style="margin:0;">⚡ Absurd GEX Δ (last 15m) <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— per (strike × expiration), 0DTE highlighted</span></h2>
+  </div>
+  <div class="absurd-table">
+    <div class="absurd-head">
+      <span>Strike</span><span>Exp</span><span>Bucket</span><span>Then → Now</span><span>Δ</span>
+    </div>
+    {% for d in per_exp_deltas[:10] %}
+    <div class="absurd-row absurd-{{ d.direction }} {% if d.bucket == '0dte' %}absurd-0dte{% endif %}">
+      <span class="absurd-strike">${{ "%.2f"|format(d.strike) }}</span>
+      <span class="muted">{{ d.expiration[:4] }}-{{ d.expiration[4:6] }}-{{ d.expiration[6:] }}</span>
+      <span class="dte-pill dte-pill-{{ 'weekly' if d.bucket in ('this_week','next_week') else ('swing' if d.bucket == 'beyond' else '0dte') }}" style="font-size:9px;">
+        {{ '⚡ 0DTE' if d.bucket == '0dte' else ('📅 ' + d.expiration[4:6] + '/' + d.expiration[6:] if d.bucket in ('this_week','next_week') else '🗓 ' + d.expiration[:4]) }}
+      </span>
+      <span class="muted absurd-then">{{ fmt_gex(d.net_gex_then) }} → {{ fmt_gex(d.net_gex_now) }}</span>
+      <span class="absurd-delta absurd-{{ d.direction }}">{{ '▲' if d.direction == 'growing' else ('▼' if d.direction == 'shrinking' else '⇄') }} {{ fmt_gex(d.delta) }}</span>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<!-- ============ LOADED STRIKES (composite gamma+flow+proximity+urgency) ============ -->
+{% if loaded_strikes %}
+<div class="panel ls-panel">
+  <div class="ls-head">
+    <div>
+      <h2 style="margin:0;">⚡ Loaded Strikes
+        <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— weekly (≤{{ WEEKLY_MAX_DTE }}d) · gamma + flow + proximity + urgency</span>
+      </h2>
+    </div>
+    <span class="muted ls-spot">spot ${{ "%.2f"|format(analysis.spot_price) }}</span>
+  </div>
+  <div class="ls-list">
+  {% for s in loaded_strikes %}
+  {% set bk = s.breakdown %}
+  {% set total = bk.gamma + bk.flow + bk.proximity + bk.urgency %}
+  <div class="ls-row ls-status-{{ s.status|lower }} {% if s.role %}ls-role-{{ s.role|lower }}{% endif %}">
+    <div class="ls-score">
+      <div class="ls-score-num">{{ s.score }}</div>
+      <div class="ls-status-pill ls-status-{{ s.status|lower }}">{{ s.status }}</div>
+    </div>
+    <div class="ls-mid">
+      <div class="ls-strike-line">
+        <span class="ls-strike">${{ "%.0f"|format(s.strike) }}</span>
+        <span class="ls-type {% if s.is_call_dominant %}bull{% else %}bear{% endif %}">{{ 'CALLS' if s.is_call_dominant else 'PUTS' }}</span>
+        <span class="ls-bps {% if s.distance_bps >= 0 %}bull{% else %}bear{% endif %}">{{ '+' if s.distance_bps >= 0 else '' }}{{ s.distance_bps }} bps</span>
+        {% if s.role %}<span class="ls-role-pill ls-role-{{ s.role|lower }}">{{ s.role }}</span>{% endif %}
+      </div>
+      <div class="ls-note muted">{{ s.note }}</div>
+      <div class="ls-bar" title="gamma {{ '%.0f'|format(bk.gamma) }} · flow {{ '%.0f'|format(bk.flow) }} · prox {{ '%.0f'|format(bk.proximity) }} · urgency {{ '%.0f'|format(bk.urgency) }}">
+        {% if bk.gamma > 0 %}<span class="ls-seg ls-gamma" style="flex:{{ bk.gamma }};"></span>{% endif %}
+        {% if bk.flow > 0 %}<span class="ls-seg ls-flow" style="flex:{{ bk.flow }};"></span>{% endif %}
+        {% if bk.proximity > 0 %}<span class="ls-seg ls-prox" style="flex:{{ bk.proximity }};"></span>{% endif %}
+        {% if bk.urgency > 0 %}<span class="ls-seg ls-urg" style="flex:{{ bk.urgency }};"></span>{% endif %}
+        <span class="ls-seg ls-empty" style="flex:{{ 100 - total }};"></span>
+      </div>
+    </div>
+    <div class="ls-right">
+      <div class="ls-gex {% if s.net_gex >= 0 %}bull{% else %}bear{% endif %}">GEX {{ fmt_gex(s.net_gex) }}</div>
+      {% if s.zero_dte_share >= 30 %}<div class="muted" style="font-size:9.5px;">⚡ {{ "%.0f"|format(s.zero_dte_share) }}% 0DTE</div>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+  </div>
+  <div class="ls-legend muted">
+    <span><span class="ls-dot ls-gamma"></span> gamma</span>
+    <span><span class="ls-dot ls-flow"></span> flow</span>
+    <span><span class="ls-dot ls-prox"></span> proximity</span>
+    <span><span class="ls-dot ls-urg"></span> urgency</span>
+  </div>
+</div>
+{% endif %}
+
+<!-- ============ SWING SETUP CARD (if today's swing scan has this ticker) ============ -->
+{% if swing_pick and swing_pick.setup %}
+<div class="panel swing-pick-panel" style="border-left:3px solid {% if swing_pick.direction == 'bullish' %}var(--bull){% else %}var(--bear){% endif %};">
+  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+    <div>
+      <h2 style="margin:0 0 4px 0; font-size:15px;">🗓 Swing Setup <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— 1-4 week horizon (separate from day-trade setups below)</span></h2>
+      <div style="font-size:13px;">
+        {% if swing_pick.direction == 'bullish' %}<span class="bull">▲ BULLISH</span>{% else %}<span class="bear">▼ BEARISH</span>{% endif %}
+        <strong>{{ swing_pick.setup.replace('_', ' ') }}</strong>
+        <span class="muted">conf {{ "%.0f"|format(swing_pick.confidence) }} · score {{ "%.0f"|format(swing_pick.score) }}</span>
+        {% if swing_pick.earnings_in_window %}<span class="earnings-flag" title="Earnings in next 30 days">📅 {{ swing_pick.earnings_days }}d to earnings</span>{% endif %}
+      </div>
+    </div>
+    {% if swing_pick.trade %}
+    <div style="background:var(--panel-2); border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <div style="font-weight:700; font-size:13px;">{{ swing_pick.trade.action }} ${{ "%.2f"|format(swing_pick.trade.strike) }} {{ swing_pick.trade.dte }}d</div>
+      <div class="muted" style="font-size:11px;">{{ swing_pick.trade.moneyness }} {{ swing_pick.trade.delta_band }} · hold {{ swing_pick.trade.hold_horizon }}</div>
+    </div>
+    {% endif %}
+  </div>
+  <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:8px; font-size:12px;">
+    {% if swing_pick.entry_low and swing_pick.entry_high %}<div><span class="muted">Entry</span> ${{ "%.2f"|format(swing_pick.entry_low) }} – ${{ "%.2f"|format(swing_pick.entry_high) }}</div>{% endif %}
+    {% if swing_pick.target_1 %}<div><span class="muted">T1</span> <span class="{% if swing_pick.direction == 'bullish' %}bull{% else %}bear{% endif %}">${{ "%.2f"|format(swing_pick.target_1) }}</span></div>{% endif %}
+    {% if swing_pick.target_2 %}<div><span class="muted">T2</span> <span class="{% if swing_pick.direction == 'bullish' %}bull{% else %}bear{% endif %}">${{ "%.2f"|format(swing_pick.target_2) }}</span></div>{% endif %}
+    {% if swing_pick.stop %}<div><span class="muted">Stop</span> ${{ "%.2f"|format(swing_pick.stop) }}</div>{% endif %}
+    {% if swing_pick.rr %}<div><span class="muted">R:R</span> {{ "%.1f"|format(swing_pick.rr) }}</div>{% endif %}
+  </div>
+  {% if swing_pick.reasons %}
+  <div class="muted" style="font-size:11px; margin-top:6px;">{{ swing_pick.reasons[:4] | join(' · ') }}</div>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- ============ SETUPS (full detail, promoted to top) ============ -->
+<div class="panel setups-top-panel">
+  <h2 style="margin-top:0;">🎯 Setups <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— ranked by confidence</span></h2>
+  {% if setups %}
+    <div class="setups-grid">
+    {% for s in setups %}
+    {% set g = contract_guide(s.horizon) %}
+    <div class="setup-card {{ s.direction }}">
+      <div class="setup-head">
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <span class="setup-pill {{ s.direction }}">{{ s.setup_type|replace('_', ' ') }}</span>
+          <span class="dte-pill dte-pill-{{ g.tone }}">{{ g.emoji }} {{ g.label }}</span>
+        </div>
+        <span style="font-weight:600;">{{ s.confidence }}/100</span>
+      </div>
+      <div class="setup-thesis">{{ s.thesis }}</div>
+      {% for r in s.reasons %}
+      <div class="setup-reason">{{ r }}</div>
+      {% endfor %}
+      <div class="contract-recipe tone-{{ g.tone }}">
+        <span class="cr-label">Contract</span><span class="cr-value">{{ g.dte }} · {{ g.delta }}</span>
+        <span class="cr-label">Hold</span><span class="cr-value">{{ g.hold }}</span>
+        <span class="cr-label">Size</span><span class="cr-value">{{ g.size }}</span>
+        <span class="cr-label">Stop</span><span class="cr-value">{{ g.stop_rule }}</span>
+        <span class="cr-blurb">{{ g.fire_window }}</span>
+      </div>
+      {% if s.dynamics_note %}
+      <div class="muted" style="font-size:11px; margin-top:6px;">{{ s.dynamics_note }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">No setups triggered.</p>
+  {% endif %}
+</div>
+
+<!-- ============ CONFLUENCE CHECKLIST ============ -->
+{% if checklist %}
+<div class="panel checklist-panel">
+  <div class="checklist-head">
+    <div>
+      <h2 style="margin:0;">✓ Confluence Checklist <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— do GEX, chart, flow and context agree?</span></h2>
+      <div class="checklist-verdict-note muted">{{ checklist.verdict_note }}</div>
+    </div>
+    <div class="checklist-score-block">
+      <div class="checklist-verdict verdict-{{ checklist.verdict|lower }}">{{ checklist.verdict }}</div>
+      <div class="checklist-score">{{ checklist.passes }}/{{ checklist.checks|length }}</div>
+      <div class="checklist-bar-wrap">
+        <div class="checklist-bar checklist-bar-{{ checklist.verdict|lower }}"
+             style="width: {{ checklist.score_pct }}%;"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="checklist-categories">
+    {% set categories = ['gex', 'chart', 'flow', 'context'] %}
+    {% set cat_labels = {'gex': 'GEX', 'chart': 'Chart', 'flow': 'Flow', 'context': 'Context'} %}
+    {% for cat in categories %}
+      {% set cat_items = checklist.checks | selectattr('category', 'equalto', cat) | list %}
+      {% if cat_items %}
+      <div class="checklist-category">
+        <div class="checklist-cat-label">{{ cat_labels[cat] }}</div>
+        {% for item in cat_items %}
+        <div class="checklist-item status-{{ item.status }}">
+          <span class="checklist-icon">
+            {% if item.status == 'pass' %}✓{% elif item.status == 'fail' %}✗{% else %}◯{% endif %}
+          </span>
+          <div class="checklist-item-content">
+            <div class="checklist-item-name">{{ item.name }}</div>
+            <div class="checklist-item-reason muted">{{ item.reason }}</div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+
+  {% if checklist.watchouts %}
+  <div class="checklist-watchouts">
+    <div class="checklist-watchouts-label">⚠ Watchouts</div>
+    {% for w in checklist.watchouts %}
+    <div class="watchout watchout-{{ w.severity }}">
+      <span class="watchout-sev">{{ w.severity|upper }}</span>
+      <span>{{ w.message }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- ============ CHART READ (Technical Analysis) ============ -->
+{% if chart_read %}
+<div class="panel chart-read-panel">
+  <div class="lab-section-head">
+    <h2 style="margin:0;">📈 Chart Read <span class="muted" style="font-size:11px; font-weight:400; text-transform:none; letter-spacing:0;">— rule-based technicals on daily + 5m</span></h2>
+    {% if chart_alignment %}
+    <span class="alignment-badge alignment-{{ chart_alignment.verdict.lower() }}">
+      {{ chart_alignment.verdict }} with GEX
+    </span>
+    {% endif %}
+  </div>
+
+  <div class="chart-summary">{{ chart_read.summary }}</div>
+
+  <div class="chart-grid">
+    <!-- TREND CARD -->
+    <div class="cr-card">
+      <div class="cr-label">Trend</div>
+      <div class="cr-value trend-{{ chart_read.trend }}">
+        {% if chart_read.trend == 'bullish' %}↗ BULLISH
+        {% elif chart_read.trend == 'bearish' %}↘ BEARISH
+        {% else %}→ SIDEWAYS{% endif %}
+      </div>
+      <div class="cr-sub muted">{{ chart_read.trend_strength }} · EMA {{ chart_read.ema_stack or '—' }}</div>
+    </div>
+
+    <!-- 100/200 EMA CARDS (long-term filters + proximity flag) -->
+    {% if chart_read.ema100 %}
+    <div class="cr-card {% if chart_read.near_ema100 %}cr-card-warn{% endif %}">
+      <div class="cr-label">100 EMA {% if chart_read.near_ema100 %}<span class="cr-flag">⚠ AT</span>{% endif %}</div>
+      <div class="cr-value {% if chart_read.spot > chart_read.ema100 %}bull{% else %}bear{% endif %}">
+        ${{ "%.2f"|format(chart_read.ema100) }}
+      </div>
+      <div class="cr-sub muted">
+        Price {% if chart_read.spot > chart_read.ema100 %}ABOVE{% else %}BELOW{% endif %}
+        ({{ "%+.2f"|format(chart_read.ema100_distance_pct) }}%)
+      </div>
+    </div>
+    {% endif %}
+    {% if chart_read.ema200 %}
+    <div class="cr-card {% if chart_read.near_ema200 %}cr-card-warn{% endif %}">
+      <div class="cr-label">200 EMA {% if chart_read.near_ema200 %}<span class="cr-flag">⚠ AT</span>{% endif %}</div>
+      {% set above200 = chart_read.spot > chart_read.ema200 %}
+      <div class="cr-value {% if above200 %}bull{% else %}bear{% endif %}">
+        ${{ "%.2f"|format(chart_read.ema200) }}
+      </div>
+      <div class="cr-sub muted">
+        Price {% if above200 %}ABOVE{% else %}BELOW{% endif %}
+        ({{ "%+.2f"|format((chart_read.spot - chart_read.ema200) / chart_read.ema200 * 100) }}%)
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- RSI CARD -->
+    {% if chart_read.rsi14 is not none %}
+    <div class="cr-card">
+      <div class="cr-label">RSI (14)</div>
+      <div class="cr-value rsi-{{ chart_read.rsi_state }}">
+        {{ "%.0f"|format(chart_read.rsi14) }}
+      </div>
+      <div class="cr-sub muted">{{ chart_read.rsi_state }}</div>
+    </div>
+    {% endif %}
+
+    <!-- MACD CARD -->
+    {% if chart_read.macd_hist is not none %}
+    <div class="cr-card">
+      <div class="cr-label">MACD Histogram</div>
+      <div class="cr-value {% if chart_read.macd_hist > 0 %}bull{% else %}bear{% endif %}">
+        {{ "%+.3f"|format(chart_read.macd_hist) }}
+      </div>
+      <div class="cr-sub muted">{{ chart_read.macd_state }}</div>
+    </div>
+    {% endif %}
+
+    <!-- VOLUME CARD -->
+    {% if chart_read.volume_ratio %}
+    <div class="cr-card">
+      <div class="cr-label">Volume</div>
+      <div class="cr-value vol-{{ chart_read.volume_state }}">
+        {{ "%.2f"|format(chart_read.volume_ratio) }}×
+      </div>
+      <div class="cr-sub muted">{{ chart_read.volume_state }} vs 20d avg</div>
+    </div>
+    {% endif %}
+
+    <!-- VWAP CARD -->
+    {% if chart_read.vwap %}
+    <div class="cr-card">
+      <div class="cr-label">VWAP</div>
+      <div class="cr-value {% if chart_read.vwap_position == 'above' %}bull{% else %}bear{% endif %}">
+        ${{ "%.2f"|format(chart_read.vwap) }}
+      </div>
+      <div class="cr-sub muted">{{ chart_read.vwap_position }} by {{ "%.2f"|format(chart_read.vwap_distance_pct|abs) }}%</div>
+    </div>
+    {% endif %}
+
+    <!-- VOLATILITY CARD -->
+    {% if chart_read.atr_pct %}
+    <div class="cr-card">
+      <div class="cr-label">Volatility (ATR%)</div>
+      <div class="cr-value">{{ "%.2f"|format(chart_read.atr_pct) }}%</div>
+      <div class="cr-sub muted">{{ chart_read.volatility_state }}</div>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- KEY LEVELS STRIP -->
+  <div class="chart-levels">
+    {% if chart_read.today_high and chart_read.today_low %}
+    <div class="chart-level">
+      <span class="cr-level-label">TODAY</span>
+      <span class="bear">${{ "%.2f"|format(chart_read.today_low) }}</span>
+      <span class="muted">→</span>
+      <span class="bull">${{ "%.2f"|format(chart_read.today_high) }}</span>
+    </div>
+    {% endif %}
+    {% if chart_read.pdh and chart_read.pdl %}
+    <div class="chart-level">
+      <span class="cr-level-label">PRIOR DAY</span>
+      <span class="bear">PDL ${{ "%.2f"|format(chart_read.pdl) }}</span>
+      <span class="muted">·</span>
+      <span class="bull">PDH ${{ "%.2f"|format(chart_read.pdh) }}</span>
+    </div>
+    {% endif %}
+    {% if chart_read.pmh and chart_read.pml %}
+    <div class="chart-level">
+      <span class="cr-level-label">PREMARKET</span>
+      <span class="bear">PML ${{ "%.2f"|format(chart_read.pml) }}</span>
+      <span class="muted">·</span>
+      <span class="bull">PMH ${{ "%.2f"|format(chart_read.pmh) }}</span>
+    </div>
+    {% endif %}
+    {% if chart_read.last_candle_state %}
+    <div class="chart-level">
+      <span class="cr-level-label">LAST 5M</span>
+      <span>{{ chart_read.last_candle_state|replace('_', ' ')|title }}</span>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- READ LINES -->
+  {% if chart_read.read_lines %}
+  <div class="chart-read-lines">
+    {% for line in chart_read.read_lines %}
+    <div class="chart-read-line">{{ line }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- ============ PRICE LADDER ============ -->
+{% if ladder.targets %}
+<div class="panel">
+  <div class="lab-section-head">
+    <h2 style="margin:0;">Price Ladder</h2>
+    <span class="muted" style="font-size:11px;">SL · OTE · Spot · Targets</span>
+  </div>
+  {% set span = ladder.axis_max - ladder.axis_min %}
+  {% macro pos_pct(price) %}{{ "%.2f"|format((price - ladder.axis_min) / span * 100) }}{% endmacro %}
+  <div class="ladder-track">
+    <div class="ladder-line"></div>
+    {% if ladder.sl %}
+    <div class="ladder-tick sl" style="left: {{ pos_pct(ladder.sl) }}%;">
+      <div class="ladder-dot"></div>
+      <div class="ladder-label">
+        <div class="ladder-rank">SL</div>
+        <div class="ladder-price">${{ "%.2f"|format(ladder.sl) }}</div>
+      </div>
+    </div>
+    {% endif %}
+    <div class="ladder-tick spot" style="left: {{ pos_pct(ladder.spot) }}%;">
+      <div class="ladder-dot ladder-spot-dot"></div>
+      <div class="ladder-label ladder-label-above">
+        <div class="ladder-rank">SPOT</div>
+        <div class="ladder-price">${{ "%.2f"|format(ladder.spot) }}</div>
+      </div>
+    </div>
+    {% for t in ladder.targets %}
+    <div class="ladder-tick target" style="left: {{ pos_pct(t.strike) }}%;">
+      <div class="ladder-dot"></div>
+      <div class="ladder-label">
+        <div class="ladder-rank">{{ t.label }}</div>
+        <div class="ladder-price">${{ "%.2f"|format(t.strike) }}</div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<!-- ============ STATS GRID ============ -->
+<div class="lab-stats">
+  <div class="lab-stat">
+    <div class="lab-stat-label">R:R</div>
+    <div class="lab-stat-value">{% if header_stats.rr %}{{ "%.1f"|format(header_stats.rr) }}:1{% else %}—{% endif %}</div>
+  </div>
+  <div class="lab-stat">
+    <div class="lab-stat-label">Win Prob</div>
+    <div class="lab-stat-value accent">{{ header_stats.win_prob }}%</div>
+  </div>
+  <div class="lab-stat">
+    <div class="lab-stat-label">Hold</div>
+    <div class="lab-stat-value">{{ header_stats.hold }}</div>
+  </div>
+  <div class="lab-stat">
+    <div class="lab-stat-label">Heat</div>
+    <div class="lab-stat-value heat-{{ analysis.regime_strength }}">{{ header_stats.heat }}</div>
+  </div>
+  <div class="lab-stat">
+    <div class="lab-stat-label">Total Net GEX</div>
+    <div class="lab-stat-value {% if analysis.total_net_gex >= 0 %}bull{% else %}bear{% endif %}">{{ fmt_gex(analysis.total_net_gex) }}</div>
+  </div>
+  {% if analysis.gamma_flip %}
+  <div class="lab-stat">
+    <div class="lab-stat-label">γ-Flip</div>
+    <div class="lab-stat-value">${{ "%.2f"|format(analysis.gamma_flip) }}</div>
+  </div>
+  {% endif %}
+</div>
+
+<!-- ============ TARGETS CARDS ============ -->
+{% if ladder.targets %}
+<div class="panel">
+  <h2 style="margin-bottom:10px;">Targets</h2>
+  <div class="targets-list">
+    {% for t in ladder.targets %}
+    {% set win_pct = (header_stats.win_prob - loop.index0 * 12)|int %}
+    <div class="target-card">
+      <div class="target-rank">{{ t.label }}</div>
+      <div class="target-price">${{ "%.2f"|format(t.strike) }}</div>
+      <div class="target-meta">
+        <span class="muted">
+          {% if loop.index == 1 %}intraday · 0-3 sessions
+          {% elif loop.index == 2 %}swing · 1-2 weeks
+          {% else %}extended · 2-4 weeks
+          {% endif %}
+        </span>
+      </div>
+      <div class="target-prob">{{ win_pct }}%</div>
+      <div class="target-status open">OPEN</div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<!-- INTRADAY EVOLUTION CHART -->
+{% if intraday.times|length > 1 %}
+<div class="panel">
+  <h2>Intraday Evolution — {{ intraday.times|length }} snapshots today</h2>
+  <div id="intraday-chart" style="height:340px;"></div>
+</div>
+{% endif %}
+
+<!-- WALLS panel (compact, anchored on spot) — moved up for visibility -->
+<div class="panel">
+  <div class="lab-section-head">
+    <h2 style="margin:0;">Walls Anchored on Spot</h2>
+    <span class="muted" style="font-size:11px;">${{ "%.2f"|format(analysis.spot_price) }} · top GEX walls each side</span>
+  </div>
+  <div class="walls-grid">
+    <div>
+      <div class="walls-side-label bear">↑ Walls Above Spot (resistance)</div>
+      <table class="walls-table">
+        <thead><tr><th>Strike</th><th>Net GEX</th><th>Dist</th></tr></thead>
+        <tbody>
+        {% for w in analysis.walls_above[:5] %}
+        <tr>
+          <td class="walls-strike">${{ "%.2f"|format(w.strike) }}</td>
+          <td class="{% if w.net_gex >= 0 %}bull{% else %}bear{% endif %}">{{ fmt_gex(w.net_gex) }}</td>
+          <td class="muted">{{ "%+.2f"|format(w.distance_pct) }}%</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <div class="walls-side-label bull">↓ Walls Below Spot (support)</div>
+      <table class="walls-table">
+        <thead><tr><th>Strike</th><th>Net GEX</th><th>Dist</th></tr></thead>
+        <tbody>
+        {% for w in analysis.walls_below[:5] %}
+        <tr>
+          <td class="walls-strike">${{ "%.2f"|format(w.strike) }}</td>
+          <td class="{% if w.net_gex >= 0 %}bull{% else %}bear{% endif %}">{{ fmt_gex(w.net_gex) }}</td>
+          <td class="muted">{{ "%+.2f"|format(w.distance_pct) }}%</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- GEX PROFILE: butterfly view (calls right, puts left) with cumulative overlay -->
+<div class="panel">
+  <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px;">
+    <h2 style="margin:0;">⚡ Gamma Exposure Profile</h2>
+    <span class="muted" style="font-size:11px;">Calls vs puts split · cumulative line shows where gamma flips</span>
+  </div>
+  <div id="gex-profile" style="height:520px;"></div>
+  <div class="muted" style="font-size:11px; margin-top:8px; display:flex; gap:18px; flex-wrap:wrap;">
+    <span><span class="bull">●</span> Calls (positive gamma) extend right</span>
+    <span><span class="bear">●</span> Puts (negative gamma) extend left</span>
+    <span><span style="color:#fbbf24;">━━</span> Cumulative net GEX — crosses zero at the gamma flip</span>
+  </div>
+</div>
+
+<!-- GEX HEATMAP — primary visual (numeric table, Bullflow style) -->
+<div class="panel">
+  <div class="lab-section-head">
+    <h2 style="margin:0;">{{ ticker }} GEX Heatmap</h2>
+    <div class="top-nodes-row">
+      {% for node in heatmap.top_nodes %}
+      <span class="top-node-pill {% if node.is_positive %}positive{% else %}negative{% endif %}">
+        <span class="node-flag">⚡</span>
+        <span class="node-strike">{{ ticker }} {{ "%g"|format(node.strike) }} {{ node.exp_label }}</span>
+        <span class="node-val">{% if node.is_positive %}+{% endif %}{{ node.formatted }}</span>
+      </span>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="heatmap-table-wrap">
+    <table class="heatmap-table">
+      <thead>
+        <tr>
+          <th class="hm-strike-header">STRIKE</th>
+          {% for label in heatmap.exp_labels %}
+          <th class="hm-exp-header">{{ label }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in heatmap.rows %}
+        {% if heatmap.spot_row_idx is not none and loop.index0 == heatmap.spot_row_idx %}
+        <tr class="hm-spot-row">
+          <td class="hm-spot-cell" colspan="{{ heatmap.exp_labels|length + 1 }}">
+            ◆ SPOT ${{ "%.2f"|format(heatmap.spot) }}
+          </td>
+        </tr>
+        {% endif %}
+        <tr class="hm-row {% if row.is_above_spot %}above{% else %}below{% endif %}">
+          <th class="hm-strike">{{ "%g"|format(row.strike) }}</th>
+          {% for cell in row.cells %}
+          <td class="hm-cell {% if cell.is_king %}king{% endif %}"
+              style="background-color: {{ cell.color }};"
+              title="${{ '%g'|format(row.strike) }} · net GEX">{{ cell.text }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="key-levels-legend">
+    {% if levels.king_node %}
+    <div class="level-chip king">
+      <span class="chip-rank">👑 KING</span>
+      <span class="chip-strike">${{ "%.2f"|format(levels.king_node.strike) }}</span>
+      <span class="chip-meta muted">{{ fmt_gex(levels.king_node.net_gex) }} · {{ "%+.2f"|format(levels.king_node.distance_pct) }}%</span>
+    </div>
+    {% endif %}
+    {% for r in levels.resistances %}
+    <div class="level-chip resistance">
+      <span class="chip-rank">{{ r.rank }}</span>
+      <span class="chip-strike">${{ "%.2f"|format(r.strike) }}</span>
+      <span class="chip-meta muted">{{ fmt_gex(r.net_gex) }} · {{ "%+.2f"|format(r.distance_pct) }}%</span>
+    </div>
+    {% endfor %}
+    {% for s in levels.supports %}
+    <div class="level-chip support">
+      <span class="chip-rank">{{ s.rank }}</span>
+      <span class="chip-strike">${{ "%.2f"|format(s.strike) }}</span>
+      <span class="chip-meta muted">{{ fmt_gex(s.net_gex) }} · {{ "%+.2f"|format(s.distance_pct) }}%</span>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<!-- INTRADAY Δ GEX BY STRIKE (only chart for "what's changing") -->
+{% if delta_windows %}
+<div class="panel">
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+    <h2 style="margin:0;">Intraday Δ GEX by Strike</h2>
+    <div class="window-toggle">
+      {% for w in ['15m', '1h', 'open'] %}
+        {% if w in delta_windows %}
+          <button class="toggle-btn" data-window="{{ w }}">{{ '15 min' if w == '15m' else '1 hr' if w == '1h' else 'Since Open' }}</button>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+  <div id="delta-chart" style="height:420px;"></div>
+  <div class="muted" style="font-size:11px; margin-top:8px;">
+    <span class="bull">●</span> green = GEX grew at strike (magnet/wall building)
+    &nbsp;·&nbsp;
+    <span class="bear">●</span> red = GEX shrank (pin loosening / unwinding)
+  </div>
+</div>
+{% endif %}
+
+<!-- SETUPS + DYNAMICS ROW -->
+<div class="two-col">
+  <div>
+    {% macro dynamics_panel(label, dyn) %}
+      {% if dyn and dyn.elapsed_minutes >= 0.5 %}
+      <div class="dyn-row">
+        <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+          <span style="font-weight:600; font-size:13px;">{{ label }}</span>
+          <span class="muted" style="font-size:11px;">
+            spot {{ "%+.2f"|format(dyn.spot_change_pct) }}%
+            · ΔGEX {{ fmt_gex(dyn.total_net_delta) }}
+          </span>
+        </div>
+        {% if dyn.growing_strikes %}
+          <div class="dyn-line">
+            <span class="muted">Growing:</span>
+            {% for g in dyn.growing_strikes[:2] %}
+              <span class="bull">${{ "%.2f"|format(g.strike) }}</span>
+              <span class="muted">{{ fmt_gex(g.delta) }}</span>{% if not loop.last %} · {% endif %}
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% if dyn.shrinking_strikes %}
+          <div class="dyn-line">
+            <span class="muted">Shrinking:</span>
+            {% for s in dyn.shrinking_strikes[:2] %}
+              <span class="bear">${{ "%.2f"|format(s.strike) }}</span>
+              <span class="muted">{{ fmt_gex(s.delta) }}</span>{% if not loop.last %} · {% endif %}
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
+      {% endif %}
+    {% endmacro %}
+
+    {% if multi and (multi.has_intraday() or multi.has_swing()) %}
+    <div class="panel">
+      <h2 style="margin-top:0;">📈 GEX Dynamics <span class="muted" style="font-size:11px; font-weight:400;">— intraday + multi-day shifts</span></h2>
+      {% if multi.has_intraday() %}
+      <div class="dyn-section-label">INTRADAY</div>
+      {{ dynamics_panel("15m", multi.last_15m) }}
+      {{ dynamics_panel("1hr", multi.last_1h) }}
+      {{ dynamics_panel("Since open", multi.since_open) }}
+      {% endif %}
+      {% if multi.has_swing() %}
+      <div class="dyn-section-label" style="margin-top:12px;">MULTI-DAY</div>
+      {{ dynamics_panel("vs Prev Close", multi.vs_prev_close) }}
+      {{ dynamics_panel("vs 3d ago", multi.vs_3d_ago) }}
+      {{ dynamics_panel("vs 1w ago", multi.vs_1w_ago) }}
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+const chartData = {{ chart|tojson }};
+const heatmapData = {{ heatmap|tojson }};
+const intradayData = {{ intraday|tojson }};
+const deltaWindows = {{ delta_windows|tojson if delta_windows else "{}" }};
+const evolutionData = {{ evolution|tojson if evolution else "null" }};
+const profileData = {{ profile|tojson }};
+const spot = chartData.spot;
+const targets = {{ {"primary": targets.primary_target, "support": targets.key_support, "resistance": targets.key_resistance}|tojson }};
+
+const darkLayout = {
+  paper_bgcolor: '#131a26',
+  plot_bgcolor: '#131a26',
+  font: { color: '#e6edf7', size: 11 },
+  margin: { l: 70, r: 30, t: 20, b: 40 },
+};
+
+// ---------- GEX PROFILE: butterfly view with cumulative overlay ----------
+{
+  const strikes = profileData.strikes;
+  const callGex = profileData.call_gex;
+  const putGex = profileData.put_gex;
+  const cumulative = profileData.cumulative;
+  const ranks = profileData.strike_ranks;
+  const kingStrike = profileData.king_strike;
+  const flipVisualStrike = profileData.flip_visual_strike;
+
+  const yLabels = strikes.map((s, i) => {
+    const r = ranks[i];
+    if (r === 'KING') return '👑 $' + s.toFixed(2);
+    if (r) return r + ' · $' + s.toFixed(2);
+    return '$' + s.toFixed(2);
+  });
+
+  // Call bar colors — brighter for ranked walls
+  const callColors = callGex.map((v, i) => {
+    if (ranks[i] === 'KING') return '#fbbf24';
+    if (ranks[i]) return '#16a34a';
+    return 'rgba(34, 197, 94, 0.55)';
+  });
+  const putColors = putGex.map((v, i) => {
+    if (ranks[i] === 'KING') return '#fbbf24';
+    if (ranks[i]) return '#dc2626';
+    return 'rgba(239, 68, 68, 0.55)';
+  });
+
+  const callTrace = {
+    type: 'bar', orientation: 'h',
+    x: callGex,
+    y: yLabels,
+    marker: { color: callColors },
+    name: 'Call GEX',
+    hovertemplate: '<b>%{y}</b><br>Call GEX: %{x:,.0f}<extra></extra>',
+  };
+  const putTrace = {
+    type: 'bar', orientation: 'h',
+    x: putGex,
+    y: yLabels,
+    marker: { color: putColors },
+    name: 'Put GEX',
+    hovertemplate: '<b>%{y}</b><br>Put GEX: %{x:,.0f}<extra></extra>',
+  };
+  // Cumulative line on secondary axis (oriented same y, x is cumulative magnitude)
+  const cumulativeTrace = {
+    type: 'scatter', mode: 'lines',
+    x: cumulative,
+    y: yLabels,
+    name: 'Cumulative Net GEX',
+    line: { color: '#fbbf24', width: 2.5 },
+    xaxis: 'x2',
+    hovertemplate: '<b>%{y}</b><br>Cumulative: %{x:,.0f}<extra></extra>',
+  };
+
+  // Compute symmetric x-axis range
+  const allCallVals = callGex.filter(v => v > 0);
+  const allPutVals = putGex.filter(v => v < 0);
+  const maxCall = Math.max(...allCallVals, 0);
+  const minPut = Math.min(...allPutVals, 0);
+  const maxAbs = Math.max(maxCall, -minPut);
+
+  const shapes = [];
+  const annotations = [];
+
+  // Spot horizontal dashed line
+  let spotPos = -1;
+  for (let i = 0; i < strikes.length; i++) {
+    if (strikes[i] >= spot) {
+      const prev = strikes[i-1] || strikes[i];
+      const cur = strikes[i];
+      const frac = i > 0 ? (spot - prev) / (cur - prev) : 0;
+      spotPos = (i - 1) + frac;
+      break;
+    }
+  }
+  if (spotPos < 0) spotPos = strikes.length - 0.5;
+  shapes.push({
+    type: 'line', xref: 'paper', x0: 0, x1: 1,
+    y0: spotPos, y1: spotPos,
+    line: { color: '#4cafef', width: 2, dash: 'dot' },
+  });
+  annotations.push({
+    x: 1, xref: 'paper', y: spotPos, yref: 'y',
+    text: '  SPOT $' + spot.toFixed(2),
+    xanchor: 'left', yanchor: 'middle',
+    showarrow: false,
+    font: { color: '#4cafef', size: 11, family: 'monospace' },
+    bgcolor: 'rgba(11, 15, 23, 0.95)',
+    bordercolor: '#4cafef',
+    borderwidth: 1, borderpad: 3,
+  });
+
+  // Gamma flip line (visual, where cumulative crosses zero)
+  if (flipVisualStrike !== null && flipVisualStrike !== undefined) {
+    let flipPos = -1;
+    for (let i = 0; i < strikes.length; i++) {
+      if (strikes[i] >= flipVisualStrike) {
+        const prev = strikes[i-1] || strikes[i];
+        const cur = strikes[i];
+        const frac = i > 0 ? (flipVisualStrike - prev) / (cur - prev) : 0;
+        flipPos = (i - 1) + frac;
+        break;
+      }
+    }
+    if (flipPos >= 0) {
+      shapes.push({
+        type: 'line', xref: 'paper', x0: 0, x1: 1,
+        y0: flipPos, y1: flipPos,
+        line: { color: '#fbbf24', width: 1.5, dash: 'dash' },
+      });
+      annotations.push({
+        x: 0, xref: 'paper', y: flipPos, yref: 'y',
+        text: 'γ-FLIP $' + flipVisualStrike.toFixed(2) + '  ',
+        xanchor: 'right', yanchor: 'middle',
+        showarrow: false,
+        font: { color: '#fbbf24', size: 10, family: 'monospace' },
+        bgcolor: 'rgba(11, 15, 23, 0.95)',
+        bordercolor: '#fbbf24', borderwidth: 1, borderpad: 2,
+      });
+    }
+  }
+
+  Plotly.newPlot('gex-profile', [callTrace, putTrace, cumulativeTrace], {
+    ...darkLayout,
+    margin: { l: 110, r: 110, t: 40, b: 50 },
+    barmode: 'overlay',
+    xaxis: {
+      title: 'Call (right) / Put (left) GEX',
+      gridcolor: '#1c2638',
+      zerolinecolor: '#8593a8',
+      zerolinewidth: 2,
+      range: [-maxAbs * 1.05, maxAbs * 1.05],
+    },
+    xaxis2: {
+      overlaying: 'x',
+      side: 'top',
+      title: { text: 'Cumulative Net GEX (gold line)', font: { color: '#fbbf24', size: 10 } },
+      gridcolor: 'transparent',
+      zerolinecolor: '#fbbf24',
+      zerolinewidth: 1,
+      tickfont: { color: '#fbbf24', size: 10 },
+    },
+    yaxis: {
+      gridcolor: '#1c2638',
+      tickfont: { size: 11, family: 'monospace' },
+    },
+    shapes, annotations,
+    legend: { orientation: 'h', y: -0.08, font: { size: 11 } },
+    bargap: 0.18,
+  }, { displayModeBar: false, responsive: true });
+}
+
+// ---------- GEX by Strike chart removed (redundant with Profile + Heatmap) ----------
+// ---------- GEX Heatmap is rendered server-side as HTML table ----------
+// ---------- Strike × Time Evolution heatmap removed (redundant with Δ GEX chart) ----------
+
+// ---------- Δ GEX by Strike (with window toggle) ----------
+function renderDelta(windowKey) {
+  const data = deltaWindows[windowKey];
+  if (!data) return;
+  const labels = data.strikes.map(s => '$' + s.toFixed(2));
+  const colors = data.delta.map(d => d >= 0 ? '#22c55e' : '#ef4444');
+  const opacities = data.delta.map(d => Math.min(1, 0.4 + Math.abs(d) / 1e9));
+  const traces = [{
+    type: 'bar', orientation: 'h',
+    x: data.delta,
+    y: labels,
+    marker: { color: colors, opacity: 1 },
+    hovertemplate: '<b>%{y}</b><br>Δ Net GEX: %{x:,.0f}<br>then→now in window<extra></extra>',
+  }];
+  // mark spot
+  const shapes = [];
+  let spotPos = -1;
+  for (let i = 0; i < data.strikes.length; i++) {
+    if (data.strikes[i] >= spot) {
+      const prev = data.strikes[i-1] || data.strikes[i];
+      const cur = data.strikes[i];
+      const frac = i > 0 ? (spot - prev) / (cur - prev) : 0;
+      spotPos = (i - 1) + frac;
+      break;
+    }
+  }
+  if (spotPos < 0) spotPos = data.strikes.length - 0.5;
+  shapes.push({
+    type: 'line', xref: 'paper', x0: 0, x1: 1,
+    y0: spotPos, y1: spotPos,
+    line: { color: '#4cafef', width: 1.5, dash: 'dot' },
+  });
+
+  Plotly.newPlot('delta-chart', traces, {
+    ...darkLayout,
+    margin: { l: 100, r: 30, t: 20, b: 40 },
+    xaxis: { title: 'Δ Net GEX (now − then)', gridcolor: '#1c2638', zerolinecolor: '#8593a8', zerolinewidth: 1.5 },
+    yaxis: { gridcolor: '#1c2638', tickfont: { size: 11, family: 'monospace' } },
+    shapes, showlegend: false, bargap: 0.15,
+  }, { displayModeBar: false, responsive: true });
+}
+
+if (Object.keys(deltaWindows).length) {
+  const order = ['15m', '1h', 'open'];
+  const first = order.find(w => deltaWindows[w]) || Object.keys(deltaWindows)[0];
+  renderDelta(first);
+  // wire toggle
+  const buttons = document.querySelectorAll('.window-toggle .toggle-btn');
+  buttons.forEach(btn => {
+    if (btn.dataset.window === first) btn.classList.add('active');
+    btn.addEventListener('click', () => {
+      buttons.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderDelta(btn.dataset.window);
+    });
+  });
+}
+
+// ---------- Strike × Time Evolution removed (redundant with Δ chart) ----------
+
+// ---------- Intraday Evolution ----------
+if (intradayData.times.length > 1) {
+  const traces = [
+    {
+      type: 'scatter', mode: 'lines+markers',
+      x: intradayData.times,
+      y: intradayData.spot,
+      name: 'Spot', yaxis: 'y1',
+      line: { color: '#4cafef', width: 2 },
+      marker: { size: 4 },
+    },
+    {
+      type: 'scatter', mode: 'lines',
+      x: intradayData.times,
+      y: intradayData.total_net_gex,
+      name: 'Total Net GEX', yaxis: 'y2',
+      line: { color: '#fbbf24', width: 2, dash: 'solid' },
+    },
+    {
+      type: 'scatter', mode: 'lines',
+      x: intradayData.times,
+      y: intradayData.max_pos_strike,
+      name: 'Max +GEX strike', yaxis: 'y1',
+      line: { color: '#22c55e', width: 1, dash: 'dash' },
+      opacity: 0.7,
+    },
+    {
+      type: 'scatter', mode: 'lines',
+      x: intradayData.times,
+      y: intradayData.max_neg_strike,
+      name: 'Max -GEX strike', yaxis: 'y1',
+      line: { color: '#ef4444', width: 1, dash: 'dash' },
+      opacity: 0.7,
+    },
+  ];
+  Plotly.newPlot('intraday-chart', traces, {
+    ...darkLayout,
+    xaxis: { title: 'Time (ET)', gridcolor: '#233148', tickangle: -30 },
+    yaxis: { title: 'Price / Strike', gridcolor: '#233148', side: 'left' },
+    yaxis2: { title: 'Total Net GEX', gridcolor: 'transparent',
+              overlaying: 'y', side: 'right', showgrid: false },
+    legend: { orientation: 'h', y: 1.15, font: { size: 11 } },
+    hovermode: 'x unified',
+  }, { displayModeBar: false, responsive: true });
+}
+</script>
+
+{% endblock %}

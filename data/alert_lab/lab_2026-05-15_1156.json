@@ -1,0 +1,364 @@
+{
+  "generated_at": "2026-05-15T11:56:27",
+  "results": [
+    {
+      "config_name": "high_premium_3dte",
+      "hypothesis": "Any alert \u2265$1M + \u22643 DTE outperforms \u2014 premium size is the real signal",
+      "dates": [
+        "2026-05-11",
+        "2026-05-14"
+      ],
+      "matched_count": 5,
+      "scored_count": 5,
+      "wins": 5,
+      "win_rate": 1.0,
+      "avg_return": 167.322,
+      "median_return": 206.19,
+      "best_return": 228.06,
+      "worst_return": 49.64,
+      "total_premium": 7587640.0,
+      "pa_confluence_count": 1,
+      "pa_confluence_rate": 0.5,
+      "sample_alerts": [
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Grenade Trade",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Sizable Sweep",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:NVDA260515P00237500",
+          "underlying": "NVDA",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 237.5,
+          "premium": 1915577.0,
+          "peak_return": 206.19
+        },
+        {
+          "symbol": "O:NVDA260515P00232500",
+          "underlying": "NVDA",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 232.5,
+          "premium": 1355198.0,
+          "peak_return": 124.66
+        },
+        {
+          "symbol": "O:AAPL260515P00302500",
+          "underlying": "AAPL",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 302.5,
+          "premium": 1560005.0,
+          "peak_return": 49.64
+        }
+      ],
+      "composite_score": 467.6792076640248
+    },
+    {
+      "config_name": "baseline_all_alerts",
+      "hypothesis": "No filtering \u2014 all alerts on watchlist tickers. Control group.",
+      "dates": [
+        "2026-05-08",
+        "2026-05-11",
+        "2026-05-14"
+      ],
+      "matched_count": 29,
+      "scored_count": 29,
+      "wins": 29,
+      "win_rate": 1.0,
+      "avg_return": 65.65172413793104,
+      "median_return": 49.64,
+      "best_return": 228.06,
+      "worst_return": 0.63,
+      "total_premium": 61661585.0,
+      "pa_confluence_count": 5,
+      "pa_confluence_rate": 0.5,
+      "sample_alerts": [
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Grenade Trade",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Sizable Sweep",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:NVDA260515P00237500",
+          "underlying": "NVDA",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 237.5,
+          "premium": 1915577.0,
+          "peak_return": 206.19
+        },
+        {
+          "symbol": "O:NVDA260515P00232500",
+          "underlying": "NVDA",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 232.5,
+          "premium": 1355198.0,
+          "peak_return": 124.66
+        },
+        {
+          "symbol": "O:TSLA260618C00495000",
+          "underlying": "TSLA",
+          "alert_name": "Sizable Sweep",
+          "is_call": true,
+          "strike": 495.0,
+          "premium": 1462670.0,
+          "peak_return": 111.88
+        }
+      ],
+      "composite_score": 441.9316929441113
+    },
+    {
+      "config_name": "bullish_calls_only_short_dte",
+      "hypothesis": "Any short-DTE call flow on the watchlist \u2014 establishes call-side baseline",
+      "dates": [
+        "2026-05-11",
+        "2026-05-14"
+      ],
+      "matched_count": 6,
+      "scored_count": 6,
+      "wins": 6,
+      "win_rate": 1.0,
+      "avg_return": 111.66000000000001,
+      "median_return": 89.71000000000001,
+      "best_return": 228.06,
+      "worst_return": 8.57,
+      "total_premium": 4309744.0,
+      "pa_confluence_count": 1,
+      "pa_confluence_rate": 1.0,
+      "sample_alerts": [
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Grenade Trade",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Sizable Sweep",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:TSLA260513C00437500",
+          "underlying": "TSLA",
+          "alert_name": "Grenade Trade",
+          "is_call": true,
+          "strike": 437.5,
+          "premium": 820352.0,
+          "peak_return": 96.86
+        },
+        {
+          "symbol": "O:NVDA260513C00220000",
+          "underlying": "NVDA",
+          "alert_name": "Urgent Repeater",
+          "is_call": true,
+          "strike": 220.0,
+          "premium": 441604.0,
+          "peak_return": 82.56
+        },
+        {
+          "symbol": "O:TSLA260511C00430000",
+          "underlying": "TSLA",
+          "alert_name": "Urgent Repeater",
+          "is_call": true,
+          "strike": 430.0,
+          "premium": 150505.0,
+          "peak_return": 25.85
+        }
+      ],
+      "composite_score": 410.26503701875447
+    },
+    {
+      "config_name": "grenade_0_3dte_single_names",
+      "hypothesis": "Grenade Trade alerts on \u22643 DTE single names \u2192 highest hit rate \u00d7 peak return",
+      "dates": [
+        "2026-05-11",
+        "2026-05-14"
+      ],
+      "matched_count": 5,
+      "scored_count": 5,
+      "wins": 5,
+      "win_rate": 1.0,
+      "avg_return": 141.082,
+      "median_return": 124.66,
+      "best_return": 228.06,
+      "worst_return": 49.64,
+      "total_premium": 7029562.0,
+      "pa_confluence_count": 1,
+      "pa_confluence_rate": 0.5,
+      "sample_alerts": [
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Grenade Trade",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        },
+        {
+          "symbol": "O:NVDA260515P00237500",
+          "underlying": "NVDA",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 237.5,
+          "premium": 1915577.0,
+          "peak_return": 206.19
+        },
+        {
+          "symbol": "O:NVDA260515P00232500",
+          "underlying": "NVDA",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 232.5,
+          "premium": 1355198.0,
+          "peak_return": 124.66
+        },
+        {
+          "symbol": "O:TSLA260513C00437500",
+          "underlying": "TSLA",
+          "alert_name": "Grenade Trade",
+          "is_call": true,
+          "strike": 437.5,
+          "premium": 820352.0,
+          "peak_return": 96.86
+        },
+        {
+          "symbol": "O:AAPL260515P00302500",
+          "underlying": "AAPL",
+          "alert_name": "Grenade Trade",
+          "is_call": false,
+          "strike": 302.5,
+          "premium": 1560005.0,
+          "peak_return": 49.64
+        }
+      ],
+      "composite_score": 394.33617800203166
+    },
+    {
+      "config_name": "sweep_500k_3dte",
+      "hypothesis": "Sizable Sweep \u2265$500K + \u22643 DTE wins more often than longer-DTE sweeps",
+      "dates": [
+        "2026-05-11"
+      ],
+      "matched_count": 1,
+      "scored_count": 1,
+      "wins": 1,
+      "win_rate": 1.0,
+      "avg_return": 228.06,
+      "median_return": 228.06,
+      "best_return": 228.06,
+      "worst_return": 228.06,
+      "total_premium": 1378430.0,
+      "pa_confluence_count": 0,
+      "pa_confluence_rate": 0.0,
+      "sample_alerts": [
+        {
+          "symbol": "O:TSLA260513C00422500",
+          "underlying": "TSLA",
+          "alert_name": "Sizable Sweep",
+          "is_call": true,
+          "strike": 422.5,
+          "premium": 1378430.0,
+          "peak_return": 228.06
+        }
+      ],
+      "composite_score": 228.06000000000003
+    },
+    {
+      "config_name": "urgent_repeater_0dte",
+      "hypothesis": "Urgent Repeater alerts on 0DTE = highest single-name hit rate",
+      "dates": [
+        "2026-05-11"
+      ],
+      "matched_count": 1,
+      "scored_count": 1,
+      "wins": 1,
+      "win_rate": 1.0,
+      "avg_return": 25.85,
+      "median_return": 25.85,
+      "best_return": 25.85,
+      "worst_return": 25.85,
+      "total_premium": 150505.0,
+      "pa_confluence_count": 0,
+      "pa_confluence_rate": 0.0,
+      "sample_alerts": [
+        {
+          "symbol": "O:TSLA260511C00430000",
+          "underlying": "TSLA",
+          "alert_name": "Urgent Repeater",
+          "is_call": true,
+          "strike": 430.0,
+          "premium": 150505.0,
+          "peak_return": 25.85
+        }
+      ],
+      "composite_score": 25.85
+    },
+    {
+      "config_name": "repeater_short_dte_band",
+      "hypothesis": "Repeater alerts \u22645 DTE strongly outperform all-DTE repeaters",
+      "dates": [
+        "2026-05-14"
+      ],
+      "matched_count": 1,
+      "scored_count": 1,
+      "wins": 1,
+      "win_rate": 1.0,
+      "avg_return": 8.57,
+      "median_return": 8.57,
+      "best_return": 8.57,
+      "worst_return": 8.57,
+      "total_premium": 140423.0,
+      "pa_confluence_count": 1,
+      "pa_confluence_rate": 1.0,
+      "sample_alerts": [
+        {
+          "symbol": "O:PLTR260515C00135000",
+          "underlying": "PLTR",
+          "alert_name": "Bullflow Repeater",
+          "is_call": true,
+          "strike": 135.0,
+          "premium": 140423.0,
+          "peak_return": 8.57
+        }
+      ],
+      "composite_score": 12.855
+    }
+  ]
+}

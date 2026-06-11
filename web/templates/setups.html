@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Setups — Mimir{% endblock %}
+{% block content %}
+
+<h1>Setups <span class="muted" style="font-size:13px; font-weight:400;">— {{ setups|length }} candidates</span></h1>
+
+{% if not setups %}
+<div class="panel">
+  <p class="muted">No setups triggered. Make sure <code>shanseeker.py</code> has been running and check back during market hours.</p>
+</div>
+{% else %}
+
+<div class="contract-playbook" style="margin-bottom:20px;">
+  {% for g in all_contract_guides() %}
+  <div class="cp-card tone-{{ g.tone }}">
+    <div class="cp-head">
+      <span class="cp-title">{{ g.emoji }} {{ g.long_label }}</span>
+      <span class="dte-pill dte-pill-{{ g.tone }}">{{ g.label }}</span>
+    </div>
+    <div class="cp-line"><span class="cp-k">DTE</span>{{ g.dte }}</div>
+    <div class="cp-line"><span class="cp-k">Delta</span>{{ g.delta }}</div>
+    <div class="cp-line"><span class="cp-k">Hold</span>{{ g.hold }}</div>
+    <div class="cp-blurb">{{ g.blurb }}</div>
+  </div>
+  {% endfor %}
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Conf</th>
+      <th>Ticker</th>
+      <th>Tier</th>
+      <th>Contract</th>
+      <th>Type</th>
+      <th>Direction</th>
+      <th>Target</th>
+      <th>Thesis</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for s in setups %}
+  {% set g = contract_guide(s.horizon) %}
+  <tr>
+    <td style="font-weight:600;">{{ s.confidence }}</td>
+    <td><a href="{{ url_for('ticker_detail', ticker=s.ticker) }}" style="color:var(--accent); text-decoration:none;">{{ s.ticker }}</a></td>
+    <td><span class="tier-badge tier-{{ s.tier }}">{{ s.tier }}</span></td>
+    <td>
+      <span class="dte-pill dte-pill-{{ g.tone }}">{{ g.emoji }} {{ g.label }}</span>
+      <div class="muted" style="font-size:10px; margin-top:2px;">{{ g.dte }} · {{ g.delta }}</div>
+    </td>
+    <td>{{ s.setup_type|replace('_', ' ') }}</td>
+    <td class="{{ s.direction }}">{{ s.direction }}</td>
+    <td>{% if s.target_strike %}${{ "%.2f"|format(s.target_strike) }}{% else %}—{% endif %}</td>
+    <td>{{ s.thesis }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% endif %}
+{% endblock %}

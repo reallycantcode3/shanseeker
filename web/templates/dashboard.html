@@ -1,0 +1,327 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — Mimir{% endblock %}
+{% block content %}
+<h1>Dashboard <span class="muted" style="font-size:13px; font-weight:400;">— {{ rows|length }} tickers</span></h1>
+
+{# ===== DAY PLAN — per-ticker battlefield map (mechanical, no AI) ===== #}
+<div class="panel" id="day-plan-panel" style="border-color:#3a4a6a;">
+  <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+    <div style="font-weight:700; font-size:13px;">
+      📋 DAY PLAN
+      <span class="muted" style="font-weight:400; font-size:11px;">
+        — each ticker's dealer battlefield + the measured playbook for it.
+        Mechanics, not predictions. Refreshes every 5 min.
+      </span>
+    </div>
+    <button class="ai-btn" onclick="toggleDayPlan()" id="dp-toggle">collapse</button>
+  </div>
+  <div id="dp-cards" class="dp-cards"></div>
+</div>
+
+<style>
+  .dp-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:8px; margin-top:10px; }
+  .dp-card { border:1px solid #2a3142; border-radius:8px; background:#12161f; padding:9px 11px; font-size:11.5px; line-height:1.45; }
+  .dp-card.neg { border-left:3px solid #bd5040; }
+  .dp-card.pos { border-left:3px solid #3fbd7f; }
+  .dp-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+  .dp-ticker { font-weight:800; font-size:13px; }
+  .dp-ticker a { color:inherit; text-decoration:none; }
+  .dp-bias { font-size:10px; font-weight:800; border-radius:4px; padding:1px 6px; }
+  .dp-card.neg .dp-bias { background:#5a2d2d; color:#fbb; }
+  .dp-card.pos .dp-bias { background:#1f4a36; color:#bfb; }
+  .dp-levels { display:flex; gap:6px; flex-wrap:wrap; margin:5px 0 3px 0; }
+  .dp-lvl { border:1px solid #2a3142; border-radius:4px; padding:0 6px; font-size:10px; color:#abc; font-variant-numeric:tabular-nums; }
+  .dp-lvl.near { border-color:#d98e2b; color:#fc9; }
+  .dp-play { color:#cdd; }
+  .dp-avoid { color:#977; font-size:10.5px; margin-top:2px; }
+  .dp-meta { color:#778; font-size:10px; margin-top:3px; }
+  .dp-pin { cursor:pointer; font-size:13px; user-select:none; opacity:.35; }
+  .dp-pin.on { opacity:1; }
+  .dp-flow-btn { cursor:pointer; font-size:10px; color:#7ab; border:1px solid #2a3142;
+                 border-radius:4px; padding:0 6px; background:none; }
+  .dp-flow-btn:hover { border-color:#7ab; }
+  .dp-flow { display:none; margin-top:6px; border-top:1px dashed #2a3142; padding-top:6px; }
+  .dp-flow.open { display:block; }
+  .dp-read { color:#9cd; font-size:10.5px; margin-top:2px; }
+  .dp-shift { display:inline-block; border:1px solid #2a3142; border-radius:4px;
+              padding:0 5px; font-size:10px; color:#aab; margin:1px 2px 1px 0;
+              font-variant-numeric:tabular-nums; }
+</style>
+
+<script>
+let dpCollapsed = false;
+function toggleDayPlan() {
+  dpCollapsed = !dpCollapsed;
+  document.getElementById('dp-cards').style.display = dpCollapsed ? 'none' : '';
+  document.getElementById('dp-toggle').textContent = dpCollapsed ? 'expand' : 'collapse';
+}
+// ── morning picks: ★ pins persisted in localStorage, pinned sort first ──
+function dpPins() { try { return JSON.parse(localStorage.getItem('dp_pins') || '[]'); } catch { return []; } }
+function dpTogglePin(t) {
+  let pins = dpPins();
+  pins = pins.includes(t) ? pins.filter(x => x !== t) : pins.concat([t]);
+  localStorage.setItem('dp_pins', JSON.stringify(pins));
+  refreshDayPlan();
+}
+const dpOpenFlows = new Set();   // tickers with expanded GEX-flow detail
+
+function dpSpark(series, key, w, h, color) {
+  const vals = series.map(p => p[key]).filter(v => v != null);
+  if (vals.length < 2) return '';
+  const min = Math.min(...vals), max = Math.max(...vals), span = (max - min) || 1;
+  const pts = vals.map((v, i) =>
+    `${(i / (vals.length - 1) * w).toFixed(1)},${(h - (v - min) / span * (h - 4) - 2).toFixed(1)}`).join(' ');
+  return `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.5"/>`;
+}
+
+async function dpToggleFlow(t) {
+  const el = document.getElementById('dp-flow-' + t);
+  if (!el) return;
+  if (dpOpenFlows.has(t)) { dpOpenFlows.delete(t); el.classList.remove('open'); return; }
+  dpOpenFlows.add(t);
+  el.classList.add('open');
+  el.innerHTML = '<span class="muted" style="font-size:10px;">loading intraday GEX flow…</span>';
+  try {
+    const r = await fetch('/api/gex-flow/' + t);
+    const d = await r.json();
+    if (!d.series || d.series.length < 2) { el.innerHTML = '<span class="muted" style="font-size:10px;">not enough intraday samples yet</span>'; return; }
+    const s = d.series, sh = d.shifts || {};
+    const zeroLine = (() => {   // net-gex zero crossing line if range spans 0
+      const vals = s.map(p => p.net_gex_B);
+      const min = Math.min(...vals), max = Math.max(...vals);
+      if (min >= 0 || max <= 0) return '';
+      const y = (56 - (0 - min) / ((max - min) || 1) * 52 - 2).toFixed(1);
+      return `<line x1="0" x2="300" y1="${y}" y2="${y}" stroke="#445" stroke-dasharray="3,3" stroke-width="1"/>`;
+    })();
+    const chips = [];
+    if (sh.net_gex_d_open != null) chips.push(`net GEX since open: ${sh.net_gex_d_open > 0 ? '+' : ''}${sh.net_gex_d_open}B`);
+    if (sh.net_gex_d_1h != null) chips.push(`last 1h: ${sh.net_gex_d_1h > 0 ? '+' : ''}${sh.net_gex_d_1h}B`);
+    if (sh.call_wall_from_to) chips.push(`call wall ${sh.call_wall_from_to[0]}→${sh.call_wall_from_to[1]}`);
+    if (sh.put_wall_from_to) chips.push(`put wall ${sh.put_wall_from_to[0]}→${sh.put_wall_from_to[1]}`);
+    if (sh.spot_d_open_pct != null) chips.push(`spot ${sh.spot_d_open_pct > 0 ? '+' : ''}${sh.spot_d_open_pct}%`);
+    el.innerHTML = `
+      <div style="display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap;">
+        <div>
+          <div class="muted" style="font-size:9px;">net GEX (B) — today</div>
+          <svg width="300" height="56" style="background:#0d1118; border-radius:4px;">${zeroLine}${dpSpark(s, 'net_gex_B', 300, 56, '#d98e2b')}</svg>
+        </div>
+        <div>
+          <div class="muted" style="font-size:9px;">spot — today</div>
+          <svg width="300" height="56" style="background:#0d1118; border-radius:4px;">${dpSpark(s, 'spot', 300, 56, '#7ab8e6')}</svg>
+        </div>
+      </div>
+      <div style="margin-top:4px;">${chips.map(c => `<span class="dp-shift">${c}</span>`).join('')}</div>
+      ${(d.reads && d.reads.length)
+        ? d.reads.map(x => `<div class="dp-read">→ ${x}</div>`).join('')
+        : '<div class="muted" style="font-size:10px; margin-top:2px;">no significant dealer-book shift — reads only speak when a move is large for this ticker\'s own book; silence is a valid read</div>'}
+      <div class="muted" style="font-size:9px; margin-top:3px;">${d.n_samples} samples · 15-min step · mechanics, not prophecy · refreshes on reopen (5-min cache)</div>`;
+  } catch (e) {
+    el.innerHTML = '<span class="muted" style="font-size:10px;">flow fetch failed</span>';
+  }
+}
+
+async function refreshDayPlan() {
+  try {
+    const r = await fetch('/api/day-plan');
+    const d = await r.json();
+    const cards = document.getElementById('dp-cards');
+    if (!d.plan || !d.plan.length) { cards.innerHTML = '<span class="muted">no plan data yet</span>'; return; }
+    const pins = dpPins();
+    const plan = d.plan.slice().sort((a, b) =>
+      (pins.includes(b.ticker) ? 1 : 0) - (pins.includes(a.ticker) ? 1 : 0));
+    cards.innerHTML = plan.map(p => {
+      const cls = p.regime === 'negative' ? 'neg' : 'pos';
+      const pinned = pins.includes(p.ticker);
+      const lv = (p.levels || []).map(l =>
+        `<span class="dp-lvl ${Math.abs(l.dist_pct) <= 0.5 ? 'near' : ''}">${l.name} ${l.price}${l.dist_pct != null ? ' ('+(l.dist_pct>0?'+':'')+l.dist_pct+'%)' : ''}</span>`).join('');
+      return `<div class="dp-card ${cls}">
+        <div class="dp-head">
+          <span class="dp-pin ${pinned ? 'on' : ''}" onclick="dpTogglePin('${p.ticker}')" title="pin as today's pick — pinned sort first">★</span>
+          <span class="dp-ticker"><a href="/ticker/${p.ticker}">${p.ticker}</a></span>
+          <span style="font-variant-numeric:tabular-nums;">$${p.spot}</span>
+          <span class="dp-bias">${p.bias}</span>
+          <span class="muted" style="font-size:10px;">${p.gex_B > 0 ? '+' : ''}${p.gex_B}B ${p.regime}/${p.regime_strength}</span>
+          <button class="dp-flow-btn" onclick="dpToggleFlow('${p.ticker}')">📈 GEX flow</button>
+        </div>
+        <div class="dp-levels">${lv}</div>
+        <div class="dp-play">▸ ${p.play}</div>
+        <div class="dp-avoid">✗ avoid: ${p.avoid}</div>
+        <div class="dp-meta">${p.trend || ''}${p.trend_strength ? '/'+p.trend_strength : ''} · vwap ${p.vwap_position || '—'} · ${p.regime_key || ''} · data ${p.snapshot_age_min}m old</div>
+        <div class="dp-flow" id="dp-flow-${p.ticker}"></div>
+      </div>`;
+    }).join('');
+    // re-open any flow panels the user had expanded before the refresh
+    for (const t of Array.from(dpOpenFlows)) {
+      dpOpenFlows.delete(t);
+      if (document.getElementById('dp-flow-' + t)) dpToggleFlow(t);
+    }
+  } catch (e) { /* keep last render */ }
+}
+refreshDayPlan();
+setInterval(refreshDayPlan, 5 * 60 * 1000);
+</script>
+
+
+<!-- ABSURD MOVERS STRIP (per-ticker, indexes separate, bull/bear tagged) -->
+<div class="panel absurd-strip">
+  <div class="absurd-strip-head">
+    <h3 style="margin:0;">⚡ Absurd GEX Movers <span class="muted" style="font-size:11px; font-weight:400; text-transform:none;">— per ticker, last 15m, bull/bear tagged</span></h3>
+    <span id="absurd-time" class="muted" style="font-size:11px;">loading…</span>
+  </div>
+  <div class="absurd-row-label">📊 INDEXES</div>
+  <div id="absurd-indexes" class="absurd-strip-list">
+    <div class="muted" style="font-size:12px;">…</div>
+  </div>
+  <div class="absurd-row-label" style="margin-top:10px;">🎯 SINGLES</div>
+  <div id="absurd-singles" class="absurd-strip-list">
+    <div class="muted" style="font-size:12px;">…</div>
+  </div>
+</div>
+<script>
+function renderAbsurdRow(m) {
+  const fmt = v => {
+    const a = Math.abs(v);
+    return a >= 1e9 ? (v/1e9).toFixed(2)+'B' : (v/1e6).toFixed(0)+'M';
+  };
+  const biasLabel = m.bias === 'bullish' ? '🐂 BULL' : m.bias === 'bearish' ? '🐻 BEAR' : '⚖ MIXED';
+  const zdte = m.zero_dte_share >= 30
+    ? `<span class="absurd-mini-0dte">⚡ ${m.zero_dte_share.toFixed(0)}% 0DTE</span>` : '';
+  const winLine = (label, w) => {
+    if (!w) return `<div class="amov-win-row amov-win-empty"><span class="amov-win-label">${label}</span><span class="muted">—</span></div>`;
+    const arrow = w.signed_total >= 0 ? '▲' : '▼';
+    const sign = w.signed_total >= 0 ? '+' : '';
+    const cls = w.signed_total >= 0 ? 'bull' : 'bear';
+    const topArrow = w.top_above_spot ? '↑' : '↓';
+    const topSign = w.top_delta >= 0 ? '+' : '';
+    return `<div class="amov-win-row">
+      <span class="amov-win-label">${label}</span>
+      <span class="amov-win-total ${cls}">${arrow} ${sign}${fmt(w.signed_total)}</span>
+      <span class="amov-win-top muted">${topArrow}$${w.top_strike.toFixed(2)} <span class="${cls}">${topSign}${fmt(w.top_delta)}</span></span>
+      <span class="amov-win-n muted">${w.n_strikes} strikes</span>
+    </div>`;
+  };
+  return `<a href="/ticker/${m.ticker}" class="amov-card absurd-bias-${m.bias}">
+    <div class="amov-head">
+      <span class="amov-ticker">${m.ticker}</span>
+      <span class="absurd-mini-bias absurd-bias-${m.bias}">${biasLabel}</span>
+      ${zdte}
+    </div>
+    ${winLine('15m', m.win_15m)}
+    ${winLine('Open', m.win_open)}
+  </a>`;
+}
+async function refreshAbsurd() {
+  try {
+    const r = await fetch('/api/absurd-movers');
+    if (!r.ok) return;
+    const data = await r.json();
+    document.getElementById('absurd-time').textContent = 'updated ' + new Date().toLocaleTimeString();
+    const idxEl = document.getElementById('absurd-indexes');
+    const sgEl = document.getElementById('absurd-singles');
+    idxEl.innerHTML = (data.indexes && data.indexes.length)
+      ? data.indexes.map(renderAbsurdRow).join('')
+      : '<div class="muted" style="font-size:12px;">No notable index flow.</div>';
+    sgEl.innerHTML = (data.singles && data.singles.length)
+      ? data.singles.map(renderAbsurdRow).join('')
+      : '<div class="muted" style="font-size:12px;">No notable single-name flow.</div>';
+  } catch (e) { console.warn('absurd refresh failed', e); }
+}
+refreshAbsurd();
+setInterval(refreshAbsurd, 30000);
+</script>
+
+{% if not rows %}
+<div class="panel">
+  <p class="muted">No snapshots yet. Run <code>python shanseeker.py</code> to start collecting GEX data.</p>
+</div>
+{% else %}
+
+<div class="grid">
+{% for r in rows %}
+  <div class="card">
+    <a href="{{ url_for('ticker_detail', ticker=r.ticker) }}">
+      <div class="card-header">
+        <div class="card-spot">
+          <span class="ticker-name">{{ r.ticker }}</span>
+          <span class="card-bias-pill {{ r.bias }}">{{ r.bias }}</span>
+          {% if r.adaptive_mode %}
+          <span class="card-weekly-pill" title="No daily-options expirations within 3 DTE — adaptive filter widened to 7 DTE. Next expiry: {{ r.min_dte }} days out.">
+            📅 weekly-only · next {{ r.min_dte }}d
+          </span>
+          {% endif %}
+        </div>
+        <div class="muted" style="font-size:13px;">${{ "%.2f"|format(r.spot) }}</div>
+      </div>
+
+      <div style="font-size:12px; color:var(--muted); margin-bottom:8px;">{{ r.thesis }}</div>
+
+      <div class="row">
+        <span class="label">Regime</span>
+        <span class="regime-{{ r.regime }} {% if r.regime_strength == 'extreme' %}regime-extreme{% endif %}">
+          {{ r.regime|upper }} ({{ r.regime_strength }})
+        </span>
+      </div>
+      <div class="row">
+        <span class="label">Total Net GEX</span>
+        <span class="{% if r.total_net_gex >= 0 %}bull{% else %}bear{% endif %}">{{ r.total_net_gex_fmt }}</span>
+      </div>
+      {% if r.target %}
+      <div class="row">
+        <span class="label">Target</span>
+        <span class="{{ r.bias }}">${{ "%.2f"|format(r.target) }}</span>
+      </div>
+      {% endif %}
+      {% if r.gamma_flip %}
+      <div class="row">
+        <span class="label">Gamma Flip</span>
+        <span>${{ "%.2f"|format(r.gamma_flip) }} <span class="muted" style="font-size:11px;">({{ "%+.2f"|format(r.flip_distance_pct) }}%)</span></span>
+      </div>
+      {% endif %}
+
+      {% if r.top_setup %}
+      {% set _g = contract_guide(r.top_setup.horizon) %}
+      <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+        <div style="display:flex; justify-content:space-between; margin-bottom:4px; gap:6px; flex-wrap:wrap;">
+          <span class="setup-pill {{ r.top_setup.direction }}">
+            {{ r.top_setup.setup_type|replace('_', ' ') }}
+          </span>
+          <span class="dte-pill dte-pill-{{ _g.tone }}" style="font-size:9px;">{{ _g.emoji }} {{ _g.label }}</span>
+          <span style="font-size:11px; color:var(--muted);">conf {{ r.top_setup.confidence }}</span>
+        </div>
+        <div class="confidence-bar">
+          <div class="confidence-fill {% if r.top_setup.confidence >= 75 %}high{% elif r.top_setup.confidence >= 60 %}medium{% endif %}"
+               style="width: {{ r.top_setup.confidence }}%;"></div>
+        </div>
+      </div>
+      {% endif %}
+    </a>
+  </div>
+{% endfor %}
+</div>
+
+{# Tickers configured but with no data — surface so we know they're not silently dropped #}
+{% if missing %}
+<div class="panel" style="margin-top:18px;">
+  <div style="font-weight:700; font-size:12px; margin-bottom:8px; color:var(--muted); letter-spacing:0.5px;">
+    NO DATA YET <span class="muted" style="font-weight:400;">({{ missing|length }} configured ticker{{ '' if missing|length == 1 else 's' }})</span>
+  </div>
+  <div style="display:flex; flex-wrap:wrap; gap:8px;">
+    {% for m in missing %}
+    <div title="{{ m.reason }}" style="
+      padding:5px 10px; font-size:12px; font-weight:600;
+      background: rgba(127,140,141,0.10); border:1px dashed var(--border);
+      border-radius:5px; color:var(--muted);">
+      <strong style="color:var(--text-soft);">{{ m.ticker }}</strong>
+      <span style="opacity:0.7; margin-left:4px;">— no GEX</span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="muted" style="font-size:11px; margin:8px 0 0 0;">
+    These tickers are in today's watchlist but Bullflow hasn't returned GEX data yet (common for mid-caps).
+    Data will populate as snapshots are captured during market hours.
+  </p>
+</div>
+{% endif %}
+
+{% endif %}
+{% endblock %}

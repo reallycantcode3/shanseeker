@@ -1,0 +1,1416 @@
+"""Continuous GEX snapshot collector.
+
+Polls Bullflow netgex for every watchlist ticker on rotation.
+With 20 tickers @ 5.5 sec each, full cycle ≈ 110 sec → each ticker refreshes every ~2 min.
+
+Run alongside `flow_stream.py` to also capture the live alert stream.
+"""
+from __future__ import annotations
+
+import logging
+import signal
+import sys
+import time
+from datetime import datetime
+
+import zoneinfo
+
+from lib.bullflow import Bullflow
+from lib.config import ALL_TICKERS, NETGEX_INTERVAL_SEC, current_watchlist
+from lib.snapshots import (
+    save_snapshot, init_db, log_pushed_alert, log_pushed_alert_with_calibration, update_pending_alerts,
+    upsert_candidate, mark_candidate_fired, sweep_stale_candidates, WATCH_THRESHOLD,
+    candidate_confirm_state, REQUIRE_CONFIRMATION,
+    CONFIRM_FAVORABLE_PCT, CONFIRM_STOP_PCT,
+    snapshot_at_or_before, snapshot_at_open_today, snapshot_at_prev_close,
+    snapshot_n_days_ago, alerts_for_ticker,
+)
+from lib.analyzer import analyze, build_multi_window
+from lib.setups import detect_setups
+from lib.journal import update_pending_journal_entries
+from lib.conflict_resolver import resolve_setups
+from lib.paper_trader import (
+    decide_setup_trade, upgrade_to_ultra_if_confluence, open_position,
+    update_open_positions,
+)
+from lib.trade_picker import pick_contract
+
+# Setups with confidence >= this threshold get logged as alerts.
+# Raised 70 → 85 (2026-06-08): 25-day audit showed the 80-84 conf bucket
+# has 0.60 MFE/MAE ratio across 221 fires — net-negative expectancy noise.
+# The 70-79 bucket measures fine (1.35) but is mostly setup_type='failed_break'
+# which only fires at lower conf anyway; loss is small.
+FIRE_CONFIDENCE_THRESHOLD = 85
+
+# Auto-paper threshold — every fire above this goes into the auto-paper track.
+# 90 → 95 (2026-06-10 evening, per Shan): real money-track trades only the
+# very highest-conviction fires, on a fresh $1000 ledger. HONESTY NOTE: the
+# session-capped backtest graded 95-100 NEGATIVE (-0.59% avg final, n=124)
+# while 90-94 was the best band (+0.22%, edge 2.04) — so this is explicitly
+# a live test of whether the saturated-score band deserves its confidence.
+# The 85-94 bands keep being measured via shadow positions (tagged
+# conf_below_auto), so the comparison stays a single query.
+AUTO_PAPER_CONFIDENCE = 95
+
+# AI gate TAKE confidence floor (2026-06-10). confluence_gate's contract was
+# always "trade iff verdict=TAKE AND confidence >= floor" but the floor was
+# never enforced — a TAKE at confidence 10 traded. 60 matches the prompt's own
+# language ("a noisy 5-signal stack might be 60").
+AI_GATE_MIN_TAKE_CONF = 60
+
+# DATA COLLECTION MODE (2026-06-10 PM):
+# AI_GATE_BLOCKING=False → the AI verdict is computed, logged, stamped onto
+# the position's gate_tags, and counted in shadow counterfactuals — but it no
+# longer blocks the paper trade. Today the gate skipped ~100% of setup fires;
+# advisory mode buys throughput while the verdicts keep accumulating, so in
+# ~2 weeks "AI-skip trades did X vs AI-take trades did Y" is a measured
+# answer. Flip back to True before any real-money phase.
+AI_GATE_BLOCKING = False
+# AI consulted only for fires at/above this conf — keeps API spend flat now
+# that AUTO_PAPER admits 85-89 (consulting ALL fires would ~triple call
+# volume and blow the monthly cap, which fails open and loses the data).
+AI_GATE_EVAL_MIN_CONF = 90
+
+# Hard suppression list — (setup_type, direction) pairs that don't fire AT ALL.
+# Different from edge_gate SUPPRESSED (which still records to the alerts_log
+# for ongoing measurement). These setups have been proven net-negative across
+# n≥100 samples and don't deserve UI airtime.
+SUPPRESS_FIRE_PAIRS: set[tuple[str, str]] = {
+    # 263 fires, 0.53 MFE/MAE, 50% hit but loses on payoff. The dominant noise
+    # source in /today. Re-evaluate after 50 fires under the new gates.
+    ("flip_proximity", "bearish"),
+}
+
+ET = zoneinfo.ZoneInfo("America/New_York")
+log = logging.getLogger("mimir")
+
+
+def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
+                         chart_read=None, dynamics=None, recent_flow=None):
+    """Attempt the high-conf auto-paper trade for any setup that just fired.
+
+    `chart_read` / `dynamics` / `recent_flow` feed the AI confluence gate.
+    The gate's prompt promises Claude chart context, dealer-flow dynamics,
+    and recent ticker activity — before 2026-06-10 none of them were in the
+    context, so the model was asked to count "3 independent confluences"
+    while holding ~2 evidence families. All three are already computed in
+    process_ticker; pass them through.
+
+    Direction-agnostic — works for BOTH bullish (call) and bearish (put)
+    setups. Previously this logic was inlined in the main `for s in actionable`
+    loop, which meant ONLY setups detected through detect_setups() got the
+    auto-paper hook. The intraday displacement triggered path (mostly bearish
+    fires today) silently skipped auto-paper entirely. Extracting to a helper
+    so every fire path can call it.
+
+    setup_like only needs: ticker, setup_type, direction, confidence,
+    horizon, target_strike, spot_price, thesis. A regular Setup or a
+    SimpleNamespace both work.
+
+    Returns the position id if the trade opened, None otherwise. NEVER
+    raises — every failure is logged + (where possible) recorded as a
+    paper_decisions row.
+    """
+    from types import SimpleNamespace
+    try:
+        s = setup_like
+        # SHADOW MODE (2026-06-10): every directional fire >= the FIRE
+        # threshold gets this far — a shadow position opens for ALL of them,
+        # tagged with whichever gates would have blocked the real trade.
+        # The real auto-paper track still requires conf >= AUTO_PAPER + every
+        # gate clean, exactly as before. Shadows are how the gates get
+        # measured instead of trusted.
+        if not (s.confidence >= FIRE_CONFIDENCE_THRESHOLD
+                and getattr(s, "horizon", None) in ("0dte", "weekly")):
+            return None
+        from lib.trade_picker import pick_contract
+        from lib.option_symbol import (occ_symbol, next_friday_at_or_after,
+                                        nearest_listed_expiry,
+                                        current_option_premium_with_source)
+        from lib.paper_trader import open_high_conf_paper_position, log_decision
+        from datetime import date, timedelta
+
+        idea = pick_contract(s, analysis)
+        is_call = "CALL" in (idea.action or "").upper()
+        # Snap to an expiry that ACTUALLY EXISTS for this ticker. "0dte" on a
+        # single name (Friday weeklies only) means the nearest listed expiry,
+        # not literally today — building today's date produced nonexistent
+        # contracts (O:META260611C...) that could never get a live quote.
+        if s.horizon == "0dte":
+            expiry = nearest_listed_expiry(s.ticker, date.today())
+        else:
+            expiry = nearest_listed_expiry(
+                s.ticker, next_friday_at_or_after(date.today() + timedelta(days=2)))
+        sym = occ_symbol(s.ticker, expiry, is_call, idea.suggested_strike)
+        premium, premium_src = current_option_premium_with_source(
+            client, sym, spot_for_fallback=s.spot_price, iv_for_fallback=0.30,
+        )
+        # ENTRY REQUIRES A REAL QUOTE (2026-06-10). 'yf_alt' prices a
+        # DIFFERENT expiry (its extra time value means we'd "buy" the wrong
+        # contract's premium and grade P&L against it) and 'bs' is synthetic.
+        # current_option_premium_with_source's own docstring said "don't
+        # auto-paper-trade on a BS estimate" — now enforced. Both are still
+        # fine for the analysis-stamp path, which records rather than trades.
+        if not premium or premium <= 0 or premium_src != "yf":
+            log.info("    high-conf paper: %s no tradeable quote for %s "
+                     "(src=%r) — skipping", s.ticker, sym, premium_src)
+            log_decision(source="setup_high_conf", underlying=s.ticker,
+                          direction=s.direction,
+                          reason=f"no live same-expiry quote for {sym} "
+                                 f"(src={premium_src or 'none'})",
+                          taken=False, setup_type=s.setup_type,
+                          confidence=s.confidence, trigger_ref=str(sid))
+            return None
+
+        # T1/T2/stop premium computation — 0.5 delta proxy, direction-aware
+        delta_proxy = 0.5
+        und_t1_dist = (idea.target_1 - s.spot_price) if idea.target_1 else 0
+        # BASE-HIT T1 CAP (2026-06-10): structural targets (walls/levels) sit
+        # beyond what the tape delivers — session-capped data says only 38%
+        # of 0DTE alerts ever reach +0.5% underlying and 47% reach +0.3%.
+        # Cap T1 at ±0.45% of spot so the partial banks the move that
+        # actually happens; the runner (post-T1 half) still rides toward the
+        # structural target via the trail.
+        T1_CAP_PCT = 0.0045
+        cap = s.spot_price * T1_CAP_PCT
+        und_t1_dist = max(min(und_t1_dist, cap), -cap)
+        # SIDE ENFORCEMENT (review find 2026-06-11): the cap bounds magnitude
+        # but not direction. A wrong-side target_1 (or None → dist 0) would
+        # put realistic_t1 at/below entry, making the first favorable tick a
+        # phantom "T1 partial". T1 must sit a real base-hit away in the trade
+        # direction, full stop.
+        if s.direction == "bullish" and und_t1_dist < cap * 0.5:
+            und_t1_dist = cap
+        elif s.direction == "bearish" and und_t1_dist > -cap * 0.5:
+            und_t1_dist = -cap
+        und_stop_dist = ((idea.stop_underlying or s.spot_price) - s.spot_price)
+        if is_call:
+            t1_premium = max(0.01, premium + und_t1_dist * delta_proxy)
+            t2_premium = max(0.01, premium + (und_t1_dist * 2) * delta_proxy)
+            stop_premium = max(0.01, premium + und_stop_dist * delta_proxy)
+        else:
+            t1_premium = max(0.01, premium - und_t1_dist * delta_proxy)
+            t2_premium = max(0.01, premium - (und_t1_dist * 2) * delta_proxy)
+            stop_premium = max(0.01, premium - und_stop_dist * delta_proxy)
+
+        # ── Gate evaluation (tag, don't short-circuit) ──
+        # Two tag lists since data-collection mode (2026-06-10 PM):
+        #   shadow_tags   — what WOULD block under full pro discipline; goes
+        #                   on the shadow AND (as advisory record) on the
+        #                   real position, for later attribution.
+        #   blocking_tags — what actually blocks given current config
+        #                   (AI gate advisory ⇒ ai_skip is shadow-only).
+        shadow_tags: list[str] = []
+        blocking_tags: list[str] = []
+        if s.confidence < AUTO_PAPER_CONFIDENCE:
+            shadow_tags.append("conf_below_auto")
+            blocking_tags.append("conf_below_auto")
+
+        # AI confluence gate — consulted at/above AI_GATE_EVAL_MIN_CONF only
+        # (cost control: keeps AI call volume flat after AUTO_PAPER dropped
+        # to 85).
+        ai_verdict = None
+        if s.confidence >= AI_GATE_EVAL_MIN_CONF:
+            ai_verdict = _ai_confluence_check(s, analysis, sid, sym, premium, idea,
+                                               ticker, chart_read=chart_read,
+                                               dynamics=dynamics,
+                                               recent_flow=recent_flow)
+            # Enforce the documented confidence floor: a TAKE below it is
+            # treated as a SKIP.
+            if (ai_verdict and ai_verdict.get("verdict") == "TAKE"
+                    and (ai_verdict.get("confidence") or 0) < AI_GATE_MIN_TAKE_CONF):
+                ai_verdict = dict(ai_verdict)
+                ai_verdict["verdict"] = "SKIP"
+                ai_verdict["reason"] = (f"TAKE below confidence floor "
+                                        f"({ai_verdict.get('confidence')} < "
+                                        f"{AI_GATE_MIN_TAKE_CONF}): "
+                                        + (ai_verdict.get("reason") or ""))[:200]
+            if ai_verdict and ai_verdict.get("verdict") != "TAKE":
+                shadow_tags.append("ai_skip")
+                if AI_GATE_BLOCKING:
+                    blocking_tags.append("ai_skip")
+                else:
+                    log.info("    paper: %s AI %s (conf=%s) — ADVISORY, trade "
+                             "proceeds; verdict recorded for attribution",
+                             s.ticker, ai_verdict.get("verdict"),
+                             ai_verdict.get("confidence"))
+
+        # Pro gates (cooldown / same-day / same-direction / balance / cap) —
+        # evaluated WITHOUT mutating; open_high_conf_paper_position still
+        # re-enforces them on the real path. These always block: they're the
+        # hard risk rails, not opinions.
+        from lib.paper_trader import entry_gate_tags, open_shadow_position
+        pro_tags = entry_gate_tags(
+            underlying=s.ticker, direction=s.direction,
+            setup_type=s.setup_type, confidence=int(s.confidence),
+            entry_premium=premium,
+        )
+        shadow_tags += pro_tags
+        blocking_tags += pro_tags
+
+        # ── SHADOW: always opens (the measurement counterfactual) ──
+        open_shadow_position(
+            underlying=s.ticker, symbol=sym, is_call=is_call,
+            strike=idea.suggested_strike,
+            dte=(expiry - date.today()).days,
+            direction=s.direction, entry_premium=premium,
+            target_1_premium=t1_premium, target_2_premium=t2_premium,
+            stop_premium=stop_premium, trigger_ref=str(sid),
+            gate_tags=shadow_tags,
+        )
+
+        # ── REAL path: only when every (currently-enforced) gate is clean ──
+        if blocking_tags:
+            reason_bits = list(blocking_tags)
+            if "ai_skip" in blocking_tags and ai_verdict:
+                reason_bits.append(
+                    f"AI {ai_verdict.get('verdict')} "
+                    f"(conf={ai_verdict.get('confidence', 0)}): "
+                    f"{ai_verdict.get('reason', '')}")
+            reason_text = "; ".join(reason_bits)[:220]
+            log.info("    paper: %s blocked [%s] — shadow opened",
+                     s.ticker, ", ".join(blocking_tags))
+            log_decision(source="setup_high_conf", underlying=s.ticker,
+                          direction=s.direction,
+                          reason=f"blocked: {reason_text} (shadow tracking)",
+                          taken=False, setup_type=s.setup_type,
+                          confidence=s.confidence, trigger_ref=str(sid))
+            if "ai_skip" in blocking_tags and ai_verdict:
+                try:
+                    from lib.notifier import notify_paper_event
+                    notify_paper_event(
+                        event="ai_skip",
+                        ticker=s.ticker, direction=s.direction,
+                        setup_type=s.setup_type,
+                        alert_id=int(sid) if sid else None,
+                        confidence=s.confidence,
+                        ai_confidence=ai_verdict.get("confidence", 0),
+                        ai_reason=ai_verdict.get("reason", ""),
+                        symbol=sym, entry_premium=premium,
+                    )
+                except Exception as _e:
+                    log.debug("ai-skip discord push failed: %s", _e)
+            return None
+
+        if ai_verdict and ai_verdict.get("verdict") == "TAKE":
+            try:
+                from lib.notifier import notify_paper_event
+                notify_paper_event(
+                    event="ai_take",
+                    ticker=s.ticker, direction=s.direction,
+                    setup_type=s.setup_type,
+                    alert_id=int(sid) if sid else None,
+                    confidence=s.confidence,
+                    ai_confidence=ai_verdict.get("confidence", 0),
+                    ai_reason=ai_verdict.get("reason", ""),
+                    symbol=sym, entry_premium=premium,
+                )
+            except Exception as _e:
+                log.debug("ai-take discord push failed: %s", _e)
+
+        pos_id = open_high_conf_paper_position(
+            underlying=s.ticker, symbol=sym, is_call=is_call,
+            strike=idea.suggested_strike,
+            dte=(expiry - date.today()).days,
+            direction=s.direction, entry_premium=premium,
+            target_1_premium=t1_premium, target_2_premium=t2_premium,
+            stop_premium=stop_premium, trigger_ref=str(sid),
+        )
+        # Stamp the advisory tags onto the REAL position too — e.g. a trade
+        # taken while the AI said skip carries ["ai_skip"], so "AI-skip
+        # trades vs AI-take trades" is a GROUP BY later, not archaeology.
+        if pos_id and shadow_tags:
+            try:
+                import json as _json
+                from lib.snapshots import connect as _conn2
+                with _conn2() as _c2:
+                    _c2.execute(
+                        "UPDATE paper_positions SET gate_tags=? WHERE id=?",
+                        (_json.dumps(shadow_tags), pos_id))
+            except Exception as _e:
+                log.debug("    gate_tags stamp on real position failed: %s", _e)
+        return pos_id
+    except Exception as e:
+        log.warning("    high-conf paper-trade failed for %s (%s): %s",
+                     ticker, getattr(setup_like, "setup_type", "?"), e)
+        return None
+
+
+def _ai_confluence_check(s, analysis, sid, sym, premium, idea, ticker,
+                          chart_read=None, dynamics=None, recent_flow=None):
+    """Pre-trade AI confluence gate. Returns the verdict dict or None on
+    fail-open (errors, missing key, parse failure). Caller treats None as
+    'no AI opinion' and falls back to the prior gate stack — we never let a
+    Claude outage silently disable paper trading.
+
+    HARDENED 2026-06-09: the entire body is wrapped in a top-level try so
+    no exception can escape to the caller — verified by the pre-market
+    audit. The earlier version could crash when analysis fields were None
+    (no spot, no walls, etc.), losing the entire paper trade attempt to
+    the outer except. Fail-open contract is now actually enforced.
+
+    Cost per call: ~$0.03. Volume cap implicit (only conf≥AUTO_PAPER fires).
+    Soft monthly cap in lib/config.AI_MONTHLY_SOFT_CAP_USD; if you blow it
+    the budget badge in the topbar turns red but calls still go through.
+    """
+    try:
+        return _ai_confluence_check_inner(s, analysis, sid, sym, premium, idea,
+                                           ticker, chart_read, dynamics,
+                                           recent_flow)
+    except Exception as e:
+        log.warning("    AI gate inner exception (fail-open): %s", e)
+        return None
+
+
+def _ai_confluence_check_inner(s, analysis, sid, sym, premium, idea, ticker,
+                                chart_read=None, dynamics=None,
+                                recent_flow=None):
+    try:
+        from lib.ai_synth import ai_available, confluence_gate, budget_status
+    except Exception:
+        return None
+    if not ai_available():
+        return None
+    # Soft-cap guard — when monthly budget tripped, skip the gate (fail-open).
+    try:
+        b = budget_status()
+        if b.get("over"):
+            log.info("    AI gate: monthly cap tripped (${:.2f}), failing open"
+                      .format(b.get("month_spend", 0)))
+            return None
+    except Exception:
+        pass
+
+    # Build the compact context the gate prompt expects. Stay terse — the call
+    # is on the hot path.
+    # Regime classification — IV direction × dealer-delta sign + narrative.
+    # Backtested across 935 alerts; cells map to empirical edge differentials.
+    regime = {}
+    try:
+        from lib.dealer_regime import classify as _classify_regime
+        regime = _classify_regime(
+            ticker=s.ticker,
+            total_net_gex=getattr(analysis, "total_net_gex", None),
+        )
+    except Exception:
+        pass
+    ctx = {
+        "ticker": s.ticker, "setup": s.setup_type, "direction": s.direction,
+        "confidence": float(s.confidence), "horizon": s.horizon,
+        "spot": float(analysis.spot_price) if analysis else None,
+        "regime": regime,
+        "gex": {
+            "regime": getattr(analysis, "regime", None),
+            "regime_strength": getattr(analysis, "regime_strength", None),
+            "total_net_gex": (getattr(analysis, "total_net_gex", 0) or 0) / 1e9,
+            "gamma_flip": getattr(analysis, "gamma_flip", None),
+            "flip_distance_pct": getattr(analysis, "flip_distance_pct", None),
+            "nearest_wall": (
+                {"strike": analysis.nearest_wall.strike,
+                  "net_gex_M": round(analysis.nearest_wall.net_gex / 1e6, 1),
+                  "distance_pct": getattr(analysis, "nearest_wall_distance_pct", None)}
+                if getattr(analysis, "nearest_wall", None) else None
+            ),
+            "max_pos_wall": (
+                {"strike": analysis.max_pos_wall.strike,
+                  "net_gex_M": round(analysis.max_pos_wall.net_gex / 1e6, 1),
+                  "distance_pct": getattr(analysis.max_pos_wall, "distance_pct", None)}
+                if getattr(analysis, "max_pos_wall", None) else None
+            ),
+            "max_neg_wall": (
+                {"strike": analysis.max_neg_wall.strike,
+                  "net_gex_M": round(analysis.max_neg_wall.net_gex / 1e6, 1),
+                  "distance_pct": getattr(analysis.max_neg_wall, "distance_pct", None)}
+                if getattr(analysis, "max_neg_wall", None) else None
+            ),
+        },
+        "trade": {
+            "option_symbol": sym, "entry_premium": premium,
+            "strike": idea.suggested_strike, "target_1": idea.target_1,
+            "stop_underlying": idea.stop_underlying,
+        },
+        # Chart context — the gate prompt has promised this since day one;
+        # it was never actually included until 2026-06-10.
+        "chart": ({
+            "trend": getattr(chart_read, "trend", None),
+            "trend_strength": getattr(chart_read, "trend_strength", None),
+            "ema_stack": getattr(chart_read, "ema_stack", None),
+            "rsi_state": getattr(chart_read, "rsi_state", None),
+            "volume_state": getattr(chart_read, "volume_state", None),
+            "vwap_position": getattr(chart_read, "vwap_position", None),
+            "vwap_distance_pct": getattr(chart_read, "vwap_distance_pct", None),
+            "last_candle": getattr(chart_read, "last_candle_state", None),
+        } if chart_read is not None else None),
+        # Positioning dynamics over the recent window (intraday compare).
+        "dynamics": ({
+            "elapsed_minutes": round(getattr(dynamics, "elapsed_minutes", 0) or 0, 1),
+            "spot_change_pct": round(getattr(dynamics, "spot_change_pct", 0) or 0, 2),
+            "total_net_gex_then_B": round((getattr(dynamics, "total_net_then", 0) or 0) / 1e9, 2),
+            "total_net_gex_now_B": round((getattr(dynamics, "total_net_now", 0) or 0) / 1e9, 2),
+            "growing_strikes": [
+                {"strike": d.strike, "delta_M": round(d.delta / 1e6, 1)}
+                for d in (getattr(dynamics, "growing_strikes", None) or [])[:3]],
+            "shrinking_strikes": [
+                {"strike": d.strike, "delta_M": round(d.delta / 1e6, 1)}
+                for d in (getattr(dynamics, "shrinking_strikes", None) or [])[:3]],
+        } if dynamics is not None else None),
+        # Recent flow alerts on this ticker (mega/grenade stream, last 6h).
+        "recent_flow": [
+            {"type": a.get("alert_name"), "is_call": bool(a.get("is_call")),
+             "strike": a.get("strike"),
+             "premium_M": round((a.get("alert_premium") or 0) / 1e6, 2),
+             "age_min": round((time.time() - (a.get("captured_at") or 0)) / 60)}
+            for a in (recent_flow or [])[:5]
+        ] or None,
+        # Recent FIRES on this ticker with tracked outcomes (alerts_log).
+        "recent_fires": _recent_fires_for_gate(s.ticker),
+        "alert_id": sid, "thesis": getattr(s, "thesis", "") or "",
+    }
+    try:
+        verdict = confluence_gate(ctx)
+    except Exception as e:
+        log.warning("    AI gate call failed (fail-open): %s", e)
+        return None
+    if verdict:
+        log.info("    AI gate: %s conf=%s | confluences=%s | concerns=%s",
+                 verdict.get("verdict"), verdict.get("confidence"),
+                 verdict.get("confluences"), verdict.get("concerns"))
+    return verdict
+
+
+def _recent_fires_for_gate(ticker: str, hours: float = 6.0, limit: int = 5):
+    """Compact summary of this ticker's recent fires + tracked outcomes for
+    the AI gate context. Returns None when there's nothing (keeps the JSON
+    payload small)."""
+    try:
+        from lib.snapshots import connect as _conn
+        cutoff = time.time() - hours * 3600
+        with _conn() as c:
+            rows = c.execute(
+                """SELECT fired_at, setup_type, direction, confidence, status,
+                          current_return_pct, max_return_pct, min_return_pct
+                     FROM alerts_log
+                    WHERE ticker = ? AND fired_at >= ?
+                    ORDER BY fired_at DESC LIMIT ?""",
+                (ticker.upper(), cutoff, limit),
+            ).fetchall()
+        out = [{"setup": r["setup_type"], "direction": r["direction"],
+                "conf": r["confidence"], "status": r["status"],
+                "age_min": round((time.time() - r["fired_at"]) / 60),
+                "ret_pct": r["current_return_pct"],
+                "mfe_pct": r["max_return_pct"], "mae_pct": r["min_return_pct"]}
+               for r in rows]
+        return out or None
+    except Exception:
+        return None
+
+
+def is_market_hours(now: datetime | None = None) -> bool:
+    """Roughly check if we're in NYSE trading hours (no holiday handling)."""
+    n = now or datetime.now(ET)
+    if n.weekday() >= 5:
+        return False
+    open_t = n.replace(hour=9, minute=30, second=0, microsecond=0)
+    close_t = n.replace(hour=16, minute=0, second=0, microsecond=0)
+    return open_t <= n <= close_t
+
+
+def _history_provider(ticker: str):
+    now = time.time()
+    def provider(key: str):
+        if key == "15m":
+            return snapshot_at_or_before(ticker, now - 15 * 60)
+        if key == "1h":
+            return snapshot_at_or_before(ticker, now - 60 * 60)
+        if key == "open":
+            return snapshot_at_open_today(ticker)
+        if key == "prev_close":
+            return snapshot_at_prev_close(ticker)
+        if key == "3d":
+            return snapshot_n_days_ago(ticker, 3)
+        if key == "1w":
+            return snapshot_n_days_ago(ticker, 5)
+        return None
+    return provider
+
+
+def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
+                    client=None) -> tuple[int, int]:
+    """After saving a snapshot, run analyzer + log new high-conf setups + update P&L.
+
+    `client` is the Bullflow handle used for option premium fetches (yfinance
+    fallback path also runs through it). It was previously a free name —
+    referenced inside the function but never passed in — causing every
+    high-conf paper-trade attempt to die with NameError silently. Fixed
+    2026-06-09 by making it an explicit (optional) parameter. When None, we
+    lazily build one so any other caller paths still work.
+
+    Returns (new_alerts_logged, pending_alerts_updated).
+    """
+    # Lazy client build for legacy callers that didn't pass one in.
+    if client is None:
+        from lib.bullflow import Bullflow
+        client = Bullflow()
+    ticker = snap.ticker
+    # Read chart context (cached 5m+daily bars + EMAs + trend). Enables the
+    # wall_rejection-trend-cap calibration AND the intraday displacement layer
+    # below. analyze_chart() has its own TTL cache so repeated calls per cycle
+    # are cheap.
+    chart_read = None
+    try:
+        from lib.chart_analyzer import analyze_chart
+        chart_read = analyze_chart(ticker)
+    except Exception as e:
+        log.debug("    chart_read fetch failed for %s: %s", ticker, e)
+    try:
+        analysis = analyze(snap)
+        multi = build_multi_window(snap, _history_provider(ticker))
+        dynamics = multi.intraday
+        alerts = alerts_for_ticker(ticker, since_unix=time.time() - 6 * 3600)
+        # BUG FIX (2026-06-09): the web sidebar passes wall_compositions and
+        # per_exp_deltas into detect_setups; the collector wasn't. Result was
+        # pin_magnet (and other wall-composition-aware setups) scoring ~12pts
+        # lower in the collector than the sidebar shows, so confidence sat
+        # below FIRE_CONFIDENCE_THRESHOLD even when the UI clearly displayed
+        # conf=95+. Now both paths match.
+        wall_comps: dict = {}
+        try:
+            from lib.analyzer import compose_wall
+            for w in (analysis.walls_above + analysis.walls_below)[:6]:
+                if w is not None:
+                    wall_comps[w.strike] = compose_wall(snap, w.strike)
+        except Exception as _e:
+            log.debug("    wall_compositions skipped for %s: %s", ticker, _e)
+        per_exp_deltas_list: list = []
+        try:
+            from lib.analyzer import compare_per_expiration
+            from lib.weekly_filter import filter_to_weekly as _ftw
+            then_raw = snapshot_at_or_before(ticker, time.time() - 15 * 60)
+            then = _ftw(then_raw) if then_raw else None
+            if then is not None:
+                per_exp_deltas_list = compare_per_expiration(then, snap)
+        except Exception as _e:
+            log.debug("    per_exp_deltas skipped for %s: %s", ticker, _e)
+        setups = detect_setups(analysis, dynamics, alerts, multi=multi,
+                                wall_compositions=wall_comps,
+                                per_exp_deltas=per_exp_deltas_list,
+                                chart_read=chart_read)
+    except Exception as e:
+        log.warning("    setup detection failed for %s: %s", ticker, e)
+        return 0, 0
+
+    # Resolve conflicts BEFORE firing any alerts/paper trades — kill mixed-signal noise
+    resolved = resolve_setups(setups, ticker=ticker)
+    actionable = resolved.actionable
+    is_conflicted = resolved.conflicted
+
+    # CANDIDATE TRACKING — log EVERY setup at or above the watch threshold,
+    # whether or not it fires. This is the "Mimir is observing" feed: we see
+    # near-misses, watch confidence climb toward the fire threshold, and post-hoc
+    # backtest whether longer watch durations predict better outcomes. The same
+    # key (ticker, setup_type, direction, target) gets upserted across cycles;
+    # crossing the fire threshold links the candidate to the alerts_log id.
+    candidate_ids: dict[tuple, int] = {}
+    for s in actionable:
+        if s.confidence < WATCH_THRESHOLD:
+            continue
+        try:
+            cid = upsert_candidate(
+                ticker=s.ticker, setup_type=s.setup_type, direction=s.direction,
+                target_strike=s.target_strike, horizon=s.horizon,
+                current_conf=s.confidence, raw_conf=s.raw_confidence,
+                calibration_note=s.calibration_note,
+                vanna_agreement=None,  # tagged after firing
+                spot=s.spot_price,
+            )
+            candidate_ids[(s.setup_type, s.direction, s.target_strike)] = cid
+            # WATCHING Discord ping — bridges the gap between UI sidebar visibility
+            # (HIGH_CONF=78 threshold for the sidebar) and the FIRED event. Without
+            # this, the user sees a sidebar card with no Discord ping until/unless
+            # the confirm-gate eventually passes. Notifier dedupes by key so we
+            # don't re-ping the same setup every cycle.
+            if s.confidence >= 78:
+                try:
+                    from lib.notifier import notify_setup_watching
+                    notify_setup_watching(
+                        ticker=s.ticker, setup_type=s.setup_type,
+                        direction=s.direction, confidence=s.confidence,
+                        target_strike=s.target_strike, entry_spot=s.spot_price,
+                        thesis=s.thesis, horizon=s.horizon,
+                    )
+                except Exception:
+                    pass
+        except Exception as e:
+            log.debug("    candidate upsert failed for %s: %s", ticker, e)
+
+    new_logged = 0
+    held = 0
+    # RTH GATE: never fire alerts outside 9:30-16:00 ET. After-hours fires from
+    # today's analysis (AAPL 16:53, AVGO 19:43) were untradeable on 0-1DTE and
+    # always low-quality. Watching/tracking still happens — only the FIRE blocked.
+    in_rth = is_market_hours()
+    if not in_rth:
+        log.info("    [RTH gate] %s — outside 9:30-16:00 ET, fires suppressed", ticker)
+
+    # MACRO EVENT GATE: suppress fires within ±30 min of FOMC / CPI / NFP / etc.
+    # Vol regimes flip in seconds around these prints — even great setups become
+    # noise. Watching still happens; only the fire path is blocked.
+    macro_blocked = False
+    macro_event = None
+    try:
+        from lib.macro_calendar import is_event_window, current_or_imminent_event
+        if is_event_window():
+            macro_blocked = True
+            macro_event = current_or_imminent_event()
+            log.info("    [macro gate] %s — within event window of %s (%+.0f min). Fires suppressed.",
+                     ticker, macro_event.get("name", "?") if macro_event else "?",
+                     macro_event.get("minutes_from_event", 0) if macro_event else 0)
+    except Exception as e:
+        log.debug("    macro gate check failed: %s", e)
+
+    for s in actionable:
+        if s.confidence < fire_threshold:
+            continue
+        # Hard suppression — net-negative setup × direction pairs don't even
+        # get to /today. We still record the candidate (above, via watch path)
+        # so we can revisit if the underlying edge changes.
+        if (s.setup_type, s.direction) in SUPPRESS_FIRE_PAIRS:
+            log.info("    [suppress] %s %s %s — pair on SUPPRESS_FIRE_PAIRS (proven negative-expectancy)",
+                     ticker, s.setup_type, s.direction)
+            continue
+        if not in_rth:
+            held += 1
+            continue
+        if macro_blocked:
+            held += 1
+            continue
+
+        # PRE-TRADE CONFIRMATION GATE — the watch phase is no longer observe-only.
+        # A setup that crosses the fire threshold does NOT fire until price action
+        # has confirmed the thesis: spot must have moved >=CONFIRM_FAVORABLE_PCT in
+        # the trade direction BEFORE moving >=CONFIRM_STOP_PCT against it (i.e.
+        # historical first_touch=='favorable'). On first sighting entry==spot so a
+        # setup can never fire "suddenly" — it must be watched at least one more
+        # cycle and prove favorable. 'rejected' (adverse-first) setups never fire;
+        # 'na' setups (no directional thesis) bypass the gate.
+        cid = candidate_ids.get((s.setup_type, s.direction, s.target_strike))
+        if REQUIRE_CONFIRMATION and cid is not None:
+            cs = candidate_confirm_state(cid)
+            state = cs.get("confirm_state")
+            if state not in ("confirmed", "na"):
+                held += 1
+                log.info("    HOLD %s [%s %s %s] conf=%d — awaiting confirmation "
+                         "(state=%s fav=%+.2f%%/%.2f adv=%+.2f%%/%.2f cyc=%s)",
+                         s.ticker, s.setup_type, s.direction, s.horizon, s.confidence,
+                         state, cs.get("confirm_fav_pct") or 0.0, CONFIRM_FAVORABLE_PCT,
+                         cs.get("confirm_adv_pct") or 0.0, CONFIRM_STOP_PCT,
+                         cs.get("cycles_seen"))
+                continue
+
+        sid = log_pushed_alert_with_calibration(
+            ticker=s.ticker,
+            setup_type=s.setup_type,
+            direction=s.direction,
+            horizon=s.horizon,
+            confidence=s.confidence,            # already calibrated by detect_setups()
+            target_strike=s.target_strike,
+            entry_spot=s.spot_price,
+            thesis=s.thesis,
+            reasons=s.reasons,
+            flow_count=s.flow_count,
+            dedup_hours=4.0,
+            raw_confidence=s.raw_confidence,
+            calibration_note=s.calibration_note,
+        )
+        if sid is not None:
+            new_logged += 1
+            # Link the candidate row that's been "watching" this setup to its
+            # final fired alert. Lets us reconstruct: how long was this watched,
+            # how did conf evolve, did the alert fire suddenly or after climbing.
+            cid = candidate_ids.get((s.setup_type, s.direction, s.target_strike))
+            if cid is not None:
+                try:
+                    mark_candidate_fired(cid, alert_id=sid)
+                except Exception as e:
+                    log.debug("    mark_candidate_fired failed: %s", e)
+            log.info("    ALERT FIRED %s [%s %s %s] conf=%d (raw=%d) target=%s entry=$%.2f (id=%d) %s",
+                     s.ticker, s.setup_type, s.direction, s.horizon, s.confidence,
+                     s.raw_confidence,
+                     f"${s.target_strike:.2f}" if s.target_strike else "—",
+                     s.spot_price, sid, s.calibration_note)
+
+            # Stamp the full regime context (IV × GEX-sign × vanna) onto the
+            # alert row. Every fire forever after carries its own forensic
+            # context — no need for a separate vanna_history table. Once we
+            # have ~50 fires per 3-D cell the regime backtest can graduate
+            # from 2-D to 3-D using these columns directly.
+            try:
+                from lib.dealer_regime import classify as _classify_r
+                from lib.dealer_regime import stamp_alert_regime
+                _r = _classify_r(ticker=s.ticker,
+                                  total_net_gex=getattr(analysis, "total_net_gex", None))
+                stamp_alert_regime(int(sid), _r)
+            except Exception as _e:
+                log.debug("    regime stamp failed for #%d: %s", sid, _e)
+
+            # OPTION PREMIUM SNAPSHOT (added 2026-06-04): on every fire — not
+            # just conf>=90 — pull the recommended contract's live premium and
+            # stamp it onto the alerts_log row. This is the "option P&L track"
+            # that lets /edge grade signals in option dollars later. Source tag
+            # (yf / yf_alt / bs) carries the accuracy signal.
+            try:
+                from lib.trade_picker import pick_contract
+                from lib.option_symbol import (occ_symbol, next_friday_at_or_after,
+                                                nearest_listed_expiry,
+                                                current_option_premium_with_source)
+                from lib.snapshots import stamp_option_premium_at_fire
+                from datetime import date, timedelta
+                idea = pick_contract(s, analysis)
+                if not idea or not idea.suggested_strike:
+                    raise ValueError(
+                        f"pick_contract returned no tradeable strike "
+                        f"(idea={'None' if not idea else idea.suggested_strike})")
+                _is_call = "CALL" in (idea.action or "").upper()
+                # Same expiry-snapping as the auto-paper path: contracts must
+                # actually exist for this ticker (single names = Fri weeklies).
+                if s.horizon == "0dte":
+                    _expiry = nearest_listed_expiry(s.ticker, date.today())
+                elif s.horizon == "weekly":
+                    _expiry = nearest_listed_expiry(
+                        s.ticker, next_friday_at_or_after(date.today() + timedelta(days=2)))
+                else:
+                    _expiry = nearest_listed_expiry(
+                        s.ticker,
+                        next_friday_at_or_after(date.today() + timedelta(days=idea.ideal_dte or 21)))
+                _sym = occ_symbol(s.ticker, _expiry, _is_call, idea.suggested_strike)
+                _premium, _src = current_option_premium_with_source(
+                    client, _sym,
+                    spot_for_fallback=s.spot_price,
+                    iv_for_fallback=0.30,   # generic default; will be refined later
+                )
+                if _premium and _premium > 0:
+                    stamp_option_premium_at_fire(
+                        sid, option_symbol=_sym, premium=_premium, source=_src,
+                        strike=idea.suggested_strike, is_call=_is_call,
+                        dte=(_expiry - date.today()).days,
+                    )
+                    log.info("    option premium stamped: %s @ $%.2f (src=%s)",
+                             _sym, _premium, _src)
+                else:
+                    log.info("    option premium UNAVAILABLE for %s — none of yf/yf_alt/bs returned",
+                             _sym)
+            except Exception as e:
+                log.warning("    option premium stamp failed for #%d (%s %s): %s",
+                            sid, s.ticker, s.setup_type, e)
+
+            # Push to Discord (firehose always; proven channel only on PROVEN edge).
+            try:
+                from lib.notifier import notify_setup_fire
+                notify_setup_fire(
+                    ticker=s.ticker, setup_type=s.setup_type,
+                    direction=s.direction, confidence=s.confidence,
+                    target_strike=s.target_strike, entry_spot=s.spot_price,
+                    thesis=s.thesis, reasons=s.reasons, horizon=s.horizon,
+                    alert_id=sid,
+                )
+            except Exception as e:
+                log.debug("    notifier failed for %s: %s", ticker, e)
+
+            # AUTO PAPER TRADE @ conf>=90 — delegated to the shared helper so
+            # the intraday-displacement fire path can use the exact same logic.
+            # The helper is direction-agnostic (works for both calls and puts).
+            _attempt_auto_paper(s, analysis, sid, ticker, client,
+                                 chart_read=chart_read, dynamics=dynamics,
+                                 recent_flow=alerts)
+
+            # Tag with Vanna confluence from cache (hot-path safe — no API call).
+            # Measured on /edge: do Vanna-confirmed setups outperform?
+            try:
+                from lib.vanna_confluence import get_vanna_posture, vanna_agreement
+                from lib.snapshots import set_alert_vanna
+                vp = get_vanna_posture(ticker)
+                posture = vp["posture"] if vp else None
+                agreement = vanna_agreement(s.setup_type, posture)
+                set_alert_vanna(sid, agreement, posture)
+            except Exception as e:
+                log.debug("    vanna tag failed for %s: %s", ticker, e)
+
+            # NOTE: paper trades for SETUPS need a real option entry premium, which we don't have
+            # from the snapshot alone. The current paper trader only opens positions when triggered
+            # by a flow alert (which has a real average_fill_price). Setup-driven paper trades
+            # would require a live option price feed we don't have access to yet. The confluence
+            # boost still happens via upgrade_to_ultra_if_confluence on the alert side.
+
+    # ---- INTRADAY DISPLACEMENT (15m + 1H bias, 0-1 DTE focus) ----
+    # Return-to-50% model: detect displacement candle, watch as price retraces
+    # to the equilibrium, fire when it tags 50% in the displacement direction.
+    # Three states surface: detected (watch), approaching (notify), triggered (fire).
+    if in_rth and chart_read is not None:
+        try:
+            from lib.displacement import (resample_to_15m, detect_intraday_displacement)
+            from lib.insightsentry import InsightSentryClient
+            m5_bars = getattr(chart_read, "m5_bars", None)
+            # chart_read doesn't expose m5_bars directly — refetch lightly
+            # if we need to. Cheaper: pull 1H directly here.
+            cli = InsightSentryClient()
+            from lib.config import is_symbol as _is_symbol
+            sym = _is_symbol(ticker)
+            try:
+                m5_raw = cli.series(sym, bar_type="minute", bar_interval=5, extended=True)
+                m15 = resample_to_15m(m5_raw[-200:])    # ~200 5m = ~16 trading hrs
+                hr1 = cli.series(sym, bar_type="hour", bar_interval=1)[-80:]
+            except Exception:
+                m15, hr1 = [], []
+            # CALIBRATION (added 2026-06-10): displacement fires previously
+            # logged ev.score RAW — bypassing ticker/hour/gex-agreement/regime
+            # offsets entirely. The _REGIME_OFFSETS trap cells for disp_retrace
+            # (e.g. bullish IV_UP/pos = -20, 21% hit) existed in the table but
+            # never applied to the one path that fires these setups. Now the
+            # same calibrate() stack as detect_setups() runs here, and the
+            # calibrated confidence must clear fire_threshold to fire.
+            from lib.confidence_calibration import calibrate as _disp_calibrate
+            from lib.confidence_calibration import calibration_note as _disp_cal_note
+            _disp_dealer_bias = getattr(analysis, "dealer_bias", None)
+            _disp_trend = None
+            _t = getattr(chart_read, "trend", None)
+            if _t in ("bullish", "bearish"):
+                _disp_trend = _t
+            try:
+                from lib.dealer_regime import current_iv_regime as _cir, \
+                    delta_sign_from_gex as _dsg
+                _disp_iv = _cir()
+                _disp_gex_sign = _dsg(getattr(analysis, "total_net_gex", None))
+            except Exception:
+                _disp_iv, _disp_gex_sign = None, None
+            for ev in detect_intraday_displacement(m15, hr1):
+                tf_tag = "15m" if ev.timeframe == "15m" else "1h"
+                setup_type = f"disp_retrace_{tf_tag}"
+                disp_raw = int(ev.score)
+                disp_conf, _disp_breakdown = _disp_calibrate(
+                    raw_confidence=disp_raw,
+                    setup_type=setup_type,
+                    direction=ev.direction,
+                    ticker=ticker,
+                    vanna_agreement=None,
+                    dealer_bias=_disp_dealer_bias,
+                    trend_direction=_disp_trend,
+                    iv_regime=_disp_iv,
+                    gex_sign=_disp_gex_sign,
+                )
+                disp_note = _disp_cal_note(_disp_breakdown)
+                if ev.state == "triggered":
+                    if disp_conf < fire_threshold:
+                        # Below the fire bar after calibration — record as a
+                        # watching candidate (same treatment as main-path
+                        # near-misses) instead of firing.
+                        log.info("    disp %s %s %s calibrated %d < %d — "
+                                 "held (%s)", ticker, setup_type, ev.direction,
+                                 disp_conf, fire_threshold, disp_note)
+                        try:
+                            upsert_candidate(
+                                ticker=ticker, setup_type=setup_type,
+                                direction=ev.direction,
+                                target_strike=ev.target_1, horizon="0dte",
+                                current_conf=disp_conf, raw_conf=disp_raw,
+                                calibration_note=disp_note,
+                                vanna_agreement=None, spot=ev.spot,
+                            )
+                        except Exception:
+                            pass
+                        continue
+                    thesis = (f"Return to 50% of {ev.timeframe} displacement "
+                              f"(${ev.zone_bottom:.2f}-${ev.zone_top:.2f}, "
+                              f"body {ev.body_mult:.1f}x avg)")
+                    sid = log_pushed_alert_with_calibration(
+                        ticker=ticker, setup_type=setup_type,
+                        direction=ev.direction, horizon="0dte",
+                        confidence=disp_conf,
+                        target_strike=ev.target_1,
+                        entry_spot=ev.entry,
+                        thesis=thesis,
+                        reasons=ev.rationale, flow_count=0, dedup_hours=2.0,
+                        raw_confidence=disp_raw, calibration_note=disp_note,
+                    )
+                    if sid is not None:
+                        new_logged += 1
+                        log.info("    INTRADAY DISP TRIGGERED %s [%s %s] conf=%d (raw=%d) "
+                                 "entry=$%.2f stop=$%.2f T1=$%.2f -> alert id=%d %s",
+                                 ticker, setup_type, ev.direction, disp_conf, disp_raw,
+                                 ev.entry, ev.stop, ev.target_1, sid, disp_note)
+                        # Stamp regime + vanna context — the main fire path does
+                        # this; displacement fires were missing it, leaving the
+                        # best-performing setups out of the future 3-D backtest.
+                        try:
+                            from lib.dealer_regime import classify as _classify_r2
+                            from lib.dealer_regime import stamp_alert_regime as _stamp_r2
+                            _stamp_r2(int(sid), _classify_r2(
+                                ticker=ticker,
+                                total_net_gex=getattr(analysis, "total_net_gex", None)))
+                        except Exception as _e:
+                            log.debug("    disp regime stamp failed for #%d: %s", sid, _e)
+                        try:
+                            from lib.vanna_confluence import get_vanna_posture as _gvp, \
+                                vanna_agreement as _va
+                            from lib.snapshots import set_alert_vanna as _sav
+                            _vp = _gvp(ticker)
+                            _sav(sid, _va(setup_type, _vp["posture"] if _vp else None),
+                                 _vp["posture"] if _vp else None)
+                        except Exception as _e:
+                            log.debug("    disp vanna tag failed for #%d: %s", sid, _e)
+                        # Discord notification (firehose; proven if edge-promoted later)
+                        try:
+                            from lib.notifier import notify_setup_fire
+                            notify_setup_fire(
+                                ticker=ticker, setup_type=setup_type,
+                                direction=ev.direction, confidence=int(ev.score),
+                                target_strike=ev.target_1, entry_spot=ev.entry,
+                                thesis=thesis, reasons=ev.rationale, horizon="0dte",
+                                alert_id=sid,
+                            )
+                        except Exception:
+                            pass
+                        # AUTO PAPER TRADE — same path as main detector loop.
+                        # Before today (2026-06-09) the displacement fire path
+                        # didn't call auto-paper at all, which is why every
+                        # paper attempt today was bullish — bearish setups
+                        # come predominantly through this disp_retrace path.
+                        # Adapt the event to the Setup-shaped object the helper
+                        # expects, then call.
+                        try:
+                            from types import SimpleNamespace
+                            setup_like = SimpleNamespace(
+                                ticker=ticker,
+                                setup_type=setup_type,
+                                direction=ev.direction,
+                                horizon="0dte",
+                                confidence=disp_conf,   # CALIBRATED — auto-paper
+                                                        # gates on the same number
+                                                        # that gated the fire
+                                target_strike=ev.target_1,
+                                spot_price=ev.entry,
+                                thesis=thesis,
+                                reasons=list(ev.rationale or [])[:6],
+                                # The contract picker reads these too — provide
+                                # safe defaults so it doesn't NPE.
+                                raw_confidence=disp_raw,
+                                calibration_note=disp_note,
+                            )
+                            _attempt_auto_paper(setup_like, analysis, sid, ticker,
+                                                 client, chart_read=chart_read,
+                                                 dynamics=dynamics,
+                                                 recent_flow=alerts)
+                        except Exception as _e:
+                            log.warning("    auto-paper from displacement failed for %s: %s",
+                                         ticker, _e)
+                elif ev.state == "approaching":
+                    # Distinctive log line — UI / observers can grep for this prefix.
+                    log.info("    >>> APPROACHING DISPLACEMENT %s %s %s "
+                             "spot=$%.2f -> 50%%=$%.2f (zone $%.2f-$%.2f, body %.1fx, vol %.1fx)",
+                             ticker, setup_type, ev.direction, ev.spot,
+                             ev.fifty_pct, ev.zone_bottom, ev.zone_top,
+                             ev.body_mult, ev.disp_vol_ratio)
+                    # Heads-up notification (firehose only — too noisy for friends)
+                    try:
+                        from lib.notifier import notify_approaching_displacement
+                        notify_approaching_displacement(
+                            ticker=ticker, setup_type=setup_type,
+                            direction=ev.direction, spot=ev.spot,
+                            fifty_pct=ev.fifty_pct,
+                            zone_bottom=ev.zone_bottom, zone_top=ev.zone_top,
+                            body_mult=ev.body_mult,
+                            vol_ratio=ev.disp_vol_ratio,
+                        )
+                    except Exception:
+                        pass
+                    # Persist as a watching-candidate so the UI watch feed picks it up.
+                    try:
+                        upsert_candidate(
+                            ticker=ticker, setup_type=setup_type,
+                            direction=ev.direction,
+                            target_strike=ev.target_1, horizon="0dte",
+                            current_conf=disp_conf, raw_conf=disp_raw,
+                            calibration_note=f"approaching 50% (${ev.fifty_pct:.2f}) | {disp_note}",
+                            vanna_agreement=None, spot=ev.spot,
+                        )
+                    except Exception:
+                        pass
+                else:  # detected
+                    try:
+                        upsert_candidate(
+                            ticker=ticker, setup_type=setup_type,
+                            direction=ev.direction,
+                            target_strike=ev.target_1, horizon="0dte",
+                            current_conf=disp_conf, raw_conf=disp_raw,
+                            calibration_note=f"detected, 50% @ ${ev.fifty_pct:.2f} | {disp_note}",
+                            vanna_agreement=None, spot=ev.spot,
+                        )
+                    except Exception:
+                        pass
+        except Exception as e:
+            log.debug("    intraday displacement failed for %s: %s", ticker, e)
+
+    # FIRE-ON-CONFIRM FALLBACK: a candidate that was CONFIRMED on a prior cycle
+    # might not show up in this cycle's `actionable` list (GEX shifted, detector
+    # threshold not met, etc.). The thesis is still valid — confirm + fire-conf
+    # are both stale-safe markers. Fire it now rather than letting it drop.
+    # Today's evidence: NVDA + AAPL pin_magnet bullish, conf=100, both confirmed,
+    # both dropped without firing, both would have hit target.
+    if in_rth:
+        from lib.snapshots import (fetch_candidates,
+                                    log_pushed_alert_with_calibration as _log_alert)
+        try:
+            confirmed_now = [cd for cd in fetch_candidates(status="watching", limit=200)
+                             if cd.get("ticker") == ticker.upper()
+                             and cd.get("confirm_state") == "confirmed"
+                             and (cd.get("current_conf") or 0) >= fire_threshold
+                             and (cd.get("fired_alert_id") is None)]
+            # Skip any (setup_type, direction, target) we already fired this cycle.
+            fired_keys = {(s.setup_type, s.direction, s.target_strike)
+                          for s in actionable if s.confidence >= fire_threshold}
+            for cd in confirmed_now:
+                key = (cd["setup_type"], cd["direction"], cd.get("target_strike"))
+                if key in fired_keys:
+                    continue
+                entry = cd.get("current_spot") or cd.get("entry_spot_at_first_seen")
+                if not entry:
+                    continue
+                sid = _log_alert(
+                    ticker=ticker, setup_type=cd["setup_type"],
+                    direction=cd["direction"], horizon=cd.get("horizon", "0dte"),
+                    confidence=int(cd.get("current_conf") or 0),
+                    target_strike=cd.get("target_strike"),
+                    entry_spot=entry,
+                    thesis=f"{cd['setup_type']} {cd['direction']} (fire-on-confirm fallback)",
+                    reasons=[f"confirmed at cycle {cd.get('cycles_seen')}, "
+                             f"max_conf {cd.get('max_conf_seen')}, "
+                             f"setup no longer detected this cycle but thesis still valid"],
+                    flow_count=0, dedup_hours=4.0,
+                    raw_confidence=cd.get("raw_conf"),
+                    calibration_note=cd.get("calibration_note"),
+                )
+                if sid is not None:
+                    new_logged += 1
+                    try:
+                        mark_candidate_fired(cd["id"], alert_id=sid)
+                    except Exception:
+                        pass
+                    log.info("    FIRE-ON-CONFIRM %s [%s %s] conf=%s -> alert id=%d",
+                             ticker, cd["setup_type"], cd["direction"],
+                             cd.get("current_conf"), sid)
+        except Exception as e:
+            log.debug("    fire-on-confirm fallback failed for %s: %s", ticker, e)
+
+    # Update P&L for all pending alerts on this ticker with latest spot
+    try:
+        updated = update_pending_alerts(ticker, snap.spot_price)
+    except Exception as e:
+        log.warning("    P&L update failed for %s: %s", ticker, e)
+        updated = 0
+
+    # OPTION-PREMIUM EXCURSION UPDATE (added 2026-06-04): for every pending
+    # alert with an option_symbol_at_fire, refresh the current premium and
+    # update peak/trough columns. Gives /edge true option-dollar MFE/MAE.
+    # Throttled — only re-query premiums for alerts last checked >60s ago, and
+    # cap at 5 alerts per cycle to respect the 25/min Bullflow+yfinance budget.
+    try:
+        from lib.snapshots import connect as _conn
+        from lib.option_symbol import current_option_premium_with_source
+        from lib.snapshots import update_option_premium_tracking
+        with _conn() as cc:
+            stale_alerts = cc.execute(
+                """SELECT id, option_symbol_at_fire
+                   FROM alerts_log
+                   WHERE ticker = ? AND status = 'pending'
+                   AND option_symbol_at_fire IS NOT NULL
+                   AND (option_premium_last_checked IS NULL
+                        OR option_premium_last_checked < ?)
+                   ORDER BY option_premium_last_checked ASC NULLS FIRST
+                   LIMIT 5""",
+                (ticker.upper(), time.time() - 60),
+            ).fetchall()
+        for r in stale_alerts:
+            p, _src = current_option_premium_with_source(
+                client, r["option_symbol_at_fire"],
+                spot_for_fallback=snap.spot_price, iv_for_fallback=0.30,
+            )
+            if p and p > 0:
+                update_option_premium_tracking(r["id"], p)
+    except Exception as e:
+        log.debug("    option premium tracking failed for %s: %s", ticker, e)
+
+    # Lifecycle recompute: detect state transitions (active -> invalidated, etc.)
+    # and push Discord notifications for the important ones.
+    try:
+        from lib.alert_lifecycle import update_lifecycle_for_ticker
+        from lib.notifier import notify_lifecycle_transition
+        transitions = update_lifecycle_for_ticker(
+            ticker, snap.spot_price, analysis=analysis
+        )
+        for t in transitions:
+            log.info("    LIFECYCLE %s alert#%s %s -> %s  (%s)",
+                     ticker, t["alert"].get("id"), t["prev_state"] or "—",
+                     t["new_state"], t.get("reason") or "")
+            try:
+                notify_lifecycle_transition(
+                    alert=t["alert"], prev_state=t["prev_state"],
+                    new_state=t["new_state"], reason=t.get("reason"),
+                )
+            except Exception:
+                pass
+    except Exception as e:
+        log.debug("    lifecycle update failed for %s: %s", ticker, e)
+
+    return new_logged, updated
+
+
+def run_one_cycle(client: Bullflow, tickers: list[str]) -> int:
+    """Run one full polling cycle. Returns number of successful snapshots."""
+    success = 0
+    total_logged = 0
+    total_updated = 0
+    for ticker in tickers:
+        t0 = time.time()
+        try:
+            snap = client.netgex(ticker)
+            sid = save_snapshot(snap)
+            success += 1
+            logged, updated = process_ticker(snap, client=client)
+            total_logged += logged
+            total_updated += updated
+            log.info("  %s spot=$%.2f totalGEX=%+.2fB strikes=%d (id=%d) | new=%d upd=%d",
+                     ticker, snap.spot_price, snap.total_net_gex / 1e9,
+                     len(snap.strikes), sid, logged, updated)
+        except Exception as e:
+            log.warning("  %s failed: %s", ticker, e)
+        elapsed = time.time() - t0
+        sleep_for = max(0.0, NETGEX_INTERVAL_SEC - elapsed)
+        time.sleep(sleep_for)
+    if total_logged or total_updated:
+        log.info("  cycle summary: %d new alerts logged, %d pending updated",
+                 total_logged, total_updated)
+    # Refresh journal entries (live forward-tracking of MEGA/grenade alerts)
+    try:
+        update_pending_journal_entries(client)
+    except Exception as e:
+        log.warning("  journal update failed: %s", e)
+    # NOTE (2026-06-10): open-position management moved OFF the collector
+    # cycle to the dedicated _position_mgmt_loop thread (20s cadence). At the
+    # old once-per-cycle cadence a 0DTE contract was stop-checked every ~2
+    # minutes — it can round-trip 40% between checks. Do NOT call
+    # update_open_positions here as well: two concurrent callers can race the
+    # same position into a double close.
+    # Forward-track premarket picks + swing setups (underlying MFE/MAE)
+    try:
+        from lib.signal_tracker import update_tracking
+        update_tracking()
+    except Exception as e:
+        log.warning("  signal tracking update failed: %s", e)
+    # Sweep stale watching-candidates -> dropped. A setup that disappears for
+    # 30 min (~6 cycles) is no longer "being observed" and should fall off
+    # the watching feed; the row stays in the DB so we can audit.
+    try:
+        dropped = sweep_stale_candidates()
+        if dropped:
+            log.info("  candidates: %d watching -> dropped (stale)", dropped)
+    except Exception as e:
+        log.warning("  candidate sweep failed: %s", e)
+    # Refresh Vanna posture for EVERY ticker every cycle (added 2026-06-03 after
+    # Bullflow raised the rate limit from 12/min to 25/min). At 2.5s/ticker × 15
+    # = 37.5s for GEX; another ~15 calls for netvex fits in the remaining ~12s of
+    # the same minute window. Previously we refreshed one stalest ticker per
+    # cycle (full coverage took ~N cycles); now every setup gets FRESH Vanna data
+    # at fire-time. Settles the Vanna confluence experiment with real-time inputs.
+    # Cycle refresh budget: at 25 req/min for /netvex (separate from /netgex),
+    # we can refresh ~10 tickers per cycle. Use a short TTL (5min) so every fired
+    # setup gets near-real-time Vanna data. The cache + TTL check ensures we
+    # don't burn the budget on already-fresh entries.
+    VANNA_TTL_SEC = 5 * 60
+    VANNA_REFRESH_PER_CYCLE_CAP = 10
+    try:
+        from lib.vanna_confluence import refresh_vanna, get_vanna_posture
+        refreshed = 0
+        for tk in tickers:
+            # Skip if cache is fresh (no API call needed)
+            cached = get_vanna_posture(tk, max_age_sec=VANNA_TTL_SEC)
+            if cached:
+                continue
+            if refreshed >= VANNA_REFRESH_PER_CYCLE_CAP:
+                break
+            try:
+                refresh_vanna(tk, client)
+                refreshed += 1
+                time.sleep(0.5)   # ~25 req/min ceiling
+            except Exception as e:
+                log.debug("    vanna refresh %s failed: %s", tk, e)
+        if refreshed:
+            log.info("  vanna: refreshed %d tickers (cap=%d)", refreshed, VANNA_REFRESH_PER_CYCLE_CAP)
+    except Exception as e:
+        log.warning("  vanna refresh loop failed: %s", e)
+    return success
+
+
+_running = True
+
+
+def _shutdown(sig, frame):
+    global _running
+    log.info("Shutdown signal received, exiting after current cycle...")
+    _running = False
+
+
+# ─── Dedicated position-management loop (added 2026-06-10) ───
+# Open paper positions are managed on their own cadence, decoupled from the
+# ~110s collector cycle. 0DTE premiums can round-trip between collector
+# cycles; stops checked every 2 minutes are decorative. This thread is the
+# ONLY caller of update_open_positions while the collector runs — having two
+# callers risks racing a position into a double close.
+MGMT_INTERVAL_SEC = 20
+
+
+def _position_mgmt_loop():
+    mgmt_client = Bullflow()   # own client — never shared across threads
+    log.info("Position-management loop started (%ds cadence)", MGMT_INTERVAL_SEC)
+    while _running:
+        try:
+            if is_market_hours():
+                update_open_positions(mgmt_client)
+        except Exception as e:
+            log.warning("position mgmt loop error: %s", e)
+        time.sleep(MGMT_INTERVAL_SEC)
+
+
+def main(market_hours_only: bool = True):
+    init_db()
+    from lib.logging_setup import setup_logging
+    from lib.heartbeat import start as hb_start, beat as hb_beat
+    setup_logging("collector")
+    hb_start("collector", meta={"market_hours_only": market_hours_only})
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+
+    client = Bullflow()
+    # Position management runs on its own thread + cadence (see
+    # _position_mgmt_loop). Daemon: dies with the process.
+    import threading
+    threading.Thread(target=_position_mgmt_loop, name="paper-mgmt",
+                     daemon=True).start()
+    initial = current_watchlist()
+    log.info("Mimir started — %d tickers, %.1fs per call",
+             len(initial), NETGEX_INTERVAL_SEC)
+    log.info("Initial tickers: %s", ", ".join(initial))
+    # Surface today's macro events so we know what suppression windows to expect
+    try:
+        from lib.macro_calendar import events_today, next_event
+        today_events = events_today()
+        if today_events:
+            for ev in today_events:
+                log.info("Macro event TODAY: %s at %s ET — fires suppressed -30/+60 min",
+                         ev.get("name"), ev.get("time"))
+        else:
+            log.info("No high-impact macro events scheduled today")
+        ne = next_event()
+        if ne:
+            mins = ne.get("minutes_until", 0)
+            log.info("Next macro event: %s on %s at %s ET (in %.0f min)",
+                     ne.get("name"), ne.get("date"), ne.get("time"), mins)
+    except Exception as e:
+        log.debug("macro event lookup at startup failed: %s", e)
+
+    cycle = 0
+    last_watchlist: list[str] = []
+    last_pulse_ts = 0.0          # 15-min Claude pulse cadence
+    pulse_cap_warned = False
+    PULSE_INTERVAL_SEC = 15 * 60
+    last_off_hours_log = 0.0
+    last_swing_grade_date = None   # nightly swing-outcome grading, once/day
+    while _running:
+        cycle += 1
+        # 8x5 polling per Shan 2026-06-04: when outside RTH, suspend the cycle
+        # entirely. Saves Bullflow API budget for the 32.5 market hours/week we
+        # actually care about. Lightweight check every 5 min until market opens.
+        if market_hours_only and not is_market_hours():
+            now_ts = time.time()
+            if now_ts - last_off_hours_log > 30 * 60:   # log once per 30 min
+                from datetime import datetime as _dt
+                now_et = _dt.now(ET)
+                log.info("Collector idle — outside RTH (%s ET). Next check in 5 min.",
+                          now_et.strftime("%a %H:%M"))
+                last_off_hours_log = now_ts
+            # ---- Nightly swing-outcome grading (once per weekday, post-close).
+            # Keeps the swing edge gate's bucket stats current without a
+            # manual `python -m lib.swing_outcomes nightly` run. Incremental:
+            # only pending/no_fill/hit_t1 picks get re-graded.
+            _now_et = datetime.now(ET)
+            if (_now_et.weekday() < 5 and _now_et.hour >= 16
+                    and last_swing_grade_date != _now_et.date()):
+                last_swing_grade_date = _now_et.date()
+                try:
+                    from lib.swing_outcomes import backfill as _swing_backfill
+                    st = _swing_backfill(only_missing=True, sleep_s=0.3)
+                    log.info("Nightly swing grading: %d graded, outcomes=%s",
+                             st["graded"], st["by_outcome"])
+                except Exception as e:
+                    log.warning("nightly swing grading failed: %s", e)
+            time.sleep(5 * 60)
+            continue
+        # Re-read watchlist at the start of every cycle — picks up BASE_WATCHLIST
+        # edits and premarket-scanner daily picks without needing a restart.
+        active_tickers = current_watchlist()
+        if active_tickers != last_watchlist:
+            added = set(active_tickers) - set(last_watchlist)
+            removed = set(last_watchlist) - set(active_tickers)
+            if last_watchlist:  # don't log on the very first cycle
+                if added:
+                    log.info("Watchlist UPDATED: +%s", ", ".join(sorted(added)))
+                if removed:
+                    log.info("Watchlist UPDATED: -%s", ", ".join(sorted(removed)))
+            last_watchlist = active_tickers
+        t0 = time.time()
+        log.info("---- Cycle %d started (%d tickers) ----", cycle, len(active_tickers))
+        ok = run_one_cycle(client, active_tickers)
+        dur = time.time() - t0
+        log.info("---- Cycle %d done: %d/%d snapshots in %.0fs ----",
+                 cycle, ok, len(active_tickers), dur)
+        try:
+            hb_beat("collector", cycle=cycle, status="ok",
+                    meta={"tickers": len(active_tickers), "last_cycle_sec": round(dur)})
+        except Exception:
+            pass
+
+        # ---- 15-min Claude pulse on the short-term board (market hours only) ----
+        # Auto-runs every 15 min while the market is open. Respects the soft
+        # budget cap as a HARD stop for this UNATTENDED spender (manual /today
+        # clicks remain warn-but-allow). Never runs overnight/weekends.
+        now = time.time()
+        if is_market_hours() and (now - last_pulse_ts) >= PULSE_INTERVAL_SEC:
+            try:
+                from lib.ai_synth import ai_available, monthly_spend, generate_pulse
+                from lib.config import AI_MONTHLY_SOFT_CAP_USD
+                if not ai_available():
+                    last_pulse_ts = now  # don't retry every cycle if no key
+                elif AI_MONTHLY_SOFT_CAP_USD > 0 and monthly_spend() >= AI_MONTHLY_SOFT_CAP_USD:
+                    if not pulse_cap_warned:
+                        log.warning("  pulse: monthly AI spend $%.2f >= cap $%.2f — "
+                                    "auto-pulse paused until next month or cap raise",
+                                    monthly_spend(), AI_MONTHLY_SOFT_CAP_USD)
+                        pulse_cap_warned = True
+                    last_pulse_ts = now
+                else:
+                    from lib.market_digest import short_term_digest
+                    digest = short_term_digest(active_tickers)
+                    res = generate_pulse(digest)
+                    last_pulse_ts = now
+                    if res:
+                        log.info("  pulse: generated (~$%.4f, $%.3f mo) — %s",
+                                 res.get("cost_usd", 0), monthly_spend(),
+                                 res["text"][:80].replace("\n", " "))
+            except Exception as e:
+                log.warning("  pulse failed: %s", e)
+                last_pulse_ts = now
+
+
+if __name__ == "__main__":
+    # Default 8x5 per Shan 2026-06-04 — don't waste Bullflow budget off-hours.
+    # Use `--always-on` to override (e.g., for backtest data collection).
+    always_on = "--always-on" in sys.argv
+    main(market_hours_only=not always_on)

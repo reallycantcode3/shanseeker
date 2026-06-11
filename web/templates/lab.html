@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Alert Lab — Mimir{% endblock %}
+{% block content %}
+
+<h1>Alert Lab <span class="muted" style="font-size:13px; font-weight:400;">— hypothesis-driven Bullflow alert backtesting</span></h1>
+
+<div class="panel" style="margin-bottom:14px;">
+  <p class="muted" style="margin:0; font-size:13px;">
+    Run a lab pass from your terminal:
+    <code style="background:var(--panel-2); padding:2px 6px; border-radius:3px;">python alert_lab_cli.py --dates 2026-05-08,2026-05-11,2026-05-14</code>
+  </p>
+  <p class="muted" style="margin:6px 0 0 0; font-size:12px;">
+    Each config is a hypothesis tested against historical Bullflow alerts. Composite score = <strong>win_rate × avg_return × √n</strong>, boosted by GEX confluence rate. Higher rank = better candidate to promote to a live alert.
+  </p>
+</div>
+
+{% if not data %}
+<div class="panel">
+  <p class="muted">No lab runs yet. Define configs in <code>alerts/configs/</code> and run <code>python alert_lab_cli.py --dates YYYY-MM-DD</code>.</p>
+</div>
+{% else %}
+
+<p class="muted" style="font-size:12px; margin-bottom:8px;">
+  Last run: {{ data.generated_at }} · {{ data.results|length }} configs
+</p>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:32px;">#</th>
+      <th>Config</th>
+      <th>N</th>
+      <th>Win%</th>
+      <th>Avg R%</th>
+      <th>Best</th>
+      <th>Worst</th>
+      <th title="Price-action confluence: % of alerts that fired during a GEX-supportive moment">Conf%</th>
+      <th>Composite</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in data.results %}
+    <tr>
+      <td><strong>{{ loop.index }}</strong></td>
+      <td>
+        <div style="font-weight:600;">{{ r.config_name }}</div>
+        <div class="muted" style="font-size:11px; max-width:380px;">{{ r.hypothesis }}</div>
+      </td>
+      <td>{{ r.scored_count }}<span class="muted" style="font-size:10px;">/{{ r.matched_count }}</span></td>
+      <td>{{ "%.1f"|format(r.win_rate * 100) }}%</td>
+      <td class="{% if r.avg_return >= 0 %}bull{% else %}bear{% endif %}">{{ "%+.2f"|format(r.avg_return) }}%</td>
+      <td class="bull">{{ "%+.1f"|format(r.best_return) }}%</td>
+      <td class="bear">{{ "%+.1f"|format(r.worst_return) }}%</td>
+      <td>{{ "%.0f"|format(r.pa_confluence_rate * 100) }}%</td>
+      <td><strong>{{ "%.1f"|format(r.composite_score) }}</strong></td>
+    </tr>
+    <tr>
+      <td colspan="9" style="padding:4px 12px 12px 12px;">
+        {% if r.sample_alerts %}
+        <details>
+          <summary class="muted" style="font-size:11px; cursor:pointer;">Top wins (sample)</summary>
+          <table style="margin-top:6px; font-size:11px;">
+            <thead><tr><th>Symbol</th><th>Alert</th><th>Side</th><th>Strike</th><th>Premium</th><th>Peak%</th></tr></thead>
+            <tbody>
+              {% for a in r.sample_alerts %}
+              <tr>
+                <td>{{ a.underlying }}</td>
+                <td>{{ a.alert_name }}</td>
+                <td class="{% if a.is_call %}bull{% else %}bear{% endif %}">{{ 'C' if a.is_call else 'P' }}</td>
+                <td>${{ "%.0f"|format(a.strike or 0) }}</td>
+                <td>${{ "%.0f"|format(a.premium / 1000) }}K</td>
+                <td class="bull">{{ "%+.1f"|format(a.peak_return) }}%</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </details>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="panel" style="margin-top:18px;">
+  <p style="margin:0; font-size:12px;">
+    <strong>How to read this:</strong> the top-ranked config has the best risk-adjusted, sample-size-adjusted return. <strong>Conf%</strong> shows how often the alert fired during a GEX-supportive moment — high confluence + high composite = a config to <strong>promote</strong> to a live Bullflow alert. Configs ranked low should be retired.
+  </p>
+  <p class="muted" style="margin:6px 0 0 0; font-size:11px;">
+    Promotion via /create-alert is stubbed until the Bullflow API schema is confirmed.
+  </p>
+</div>
+
+{% endif %}
+{% endblock %}

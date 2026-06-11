@@ -1,0 +1,110 @@
+{# Single journal entry card — used by both pending and finalized sections.
+   Variable `e` is the entry dict. #}
+<div class="entry-card" data-direction="{{ e.direction }}" data-tier="{{ e.tier }}">
+  <div class="entry-card-top">
+    <div style="display:flex; align-items:center; gap:6px;">
+      <a href="/ticker/{{ e.underlying }}" class="entry-ticker">{{ e.underlying }}</a>
+      <span class="tier-pill {{ e.tier }}">{{ '💎' if e.tier == 'mega' else '💥' }}</span>
+      {% if e.direction == 'bullish' %}<span class="bull" style="font-size:13px;">▲</span>{% else %}<span class="bear" style="font-size:13px;">▼</span>{% endif %}
+    </div>
+    <div class="entry-time muted">{{ e.captured_at | datetime_local }}</div>
+  </div>
+
+  <div class="entry-contract">
+    ${{ "%.0f"|format(e.strike) }}{{ 'C' if e.is_call else 'P' }}
+    <span class="muted">· {{ e.dte_at_alert if e.dte_at_alert is not none else '?' }}DTE</span>
+    {% if e.hour_of_day_et is not none %}
+    <span class="muted" style="margin-left:6px;">{{ '%02d:00'|format(e.hour_of_day_et) }} ET</span>
+    {% endif %}
+  </div>
+
+  <div class="entry-alert-name muted">{{ e.alert_name }}</div>
+
+  <div class="entry-prices">
+    <div class="price-cell">
+      <div class="price-label">Entry</div>
+      <div class="price-value">${{ "%.2f"|format(e.entry_premium) }}</div>
+    </div>
+    <div class="price-cell">
+      <div class="price-label">Peak</div>
+      <div class="price-value {% if (e.peak_return_pct or 0) >= 25 %}bull{% elif (e.peak_return_pct or 0) < 0 %}bear{% endif %}">
+        {% if e.peak_premium %}${{ "%.2f"|format(e.peak_premium) }}{% else %}—{% endif %}
+      </div>
+      {% if e.peak_return_pct is not none %}
+      <div class="price-pct {% if e.peak_return_pct >= 25 %}bull{% elif e.peak_return_pct < 0 %}bear{% endif %}">
+        {{ "%+.1f"|format(e.peak_return_pct) }}%
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="entry-meta">
+    {% if e.gex_agreement %}
+      {% if e.gex_agreement == 'agrees' %}<span class="agree-pill agrees" title="Alert direction matches GEX positioning">GEX ✓</span>
+      {% elif e.gex_agreement == 'opposes' %}<span class="agree-pill opposes" title="Alert opposes GEX positioning">GEX ✗</span>
+      {% endif %}
+    {% endif %}
+
+    {# Recalibrated T1/T2 status (against the new +25%/+50% targets) #}
+    {% if e.peak_premium and e.entry_premium %}
+      {% set new_t1 = e.entry_premium * 1.25 %}
+      {% set new_t2 = e.entry_premium * 1.50 %}
+      {% if e.peak_premium >= new_t2 %}<span class="outcome-pill t2"><strong>T2 ✓ +50%</strong></span>
+      {% elif e.peak_premium >= new_t1 %}<span class="outcome-pill t1"><strong>T1 ✓ +25%</strong></span>
+      {% elif e.stop_inferred %}<span class="outcome-pill sl">SL inferred</span>
+      {% elif e.status == 'finalized' %}<span class="outcome-pill miss">No hit</span>
+      {% else %}<span class="outcome-pill tracking">tracking…</span>{% endif %}
+    {% else %}
+      {% if e.status == 'pending' %}<span class="outcome-pill tracking">tracking…</span>{% endif %}
+    {% endif %}
+  </div>
+</div>
+
+<style>
+.entry-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 12px;
+}
+.entry-card[data-direction="bullish"] { border-left: 3px solid var(--bull); }
+.entry-card[data-direction="bearish"] { border-left: 3px solid var(--bear); }
+.entry-card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.entry-ticker {
+  font-size: 14px; font-weight: 800; text-decoration: none; color: var(--text);
+}
+.entry-ticker:hover { color: var(--accent); }
+.entry-time { font-size: 10px; }
+.entry-contract { font-size: 12px; font-variant-numeric: tabular-nums; }
+.entry-alert-name {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px;
+}
+.entry-prices {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 6px 0;
+  border-top: 1px dashed rgba(148,163,184,0.15);
+  border-bottom: 1px dashed rgba(148,163,184,0.15);
+}
+.price-cell { display: flex; flex-direction: column; }
+.price-label {
+  font-size: 9px; text-transform: uppercase; letter-spacing: 0.5px;
+  color: var(--muted-text, #94a3b8);
+}
+.price-value { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.price-pct { font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.entry-meta {
+  display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+}
+.outcome-pill {
+  display: inline-block; padding: 2px 8px; border-radius: 10px;
+  font-size: 10px; font-weight: 700;
+}
+.outcome-pill.t1    { background: rgba(34,197,94,0.15); color: var(--bull); }
+.outcome-pill.t2    { background: rgba(34,197,94,0.25); color: var(--bull); }
+.outcome-pill.sl    { background: rgba(239,68,68,0.18); color: var(--bear); }
+.outcome-pill.miss  { background: var(--panel-2); color: var(--muted-text, #94a3b8); border:1px solid var(--border); }
+.outcome-pill.tracking { background: rgba(99,102,241,0.15); color: var(--accent); }
+</style>

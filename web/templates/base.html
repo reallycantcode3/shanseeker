@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>{% block title %}Mimir{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+</head>
+<body>
+
+<header class="topbar sticky">
+  <a href="{{ url_for('index') }}" class="brand">◉ MIMIR <span class="brand-mode">WEEKLY · ≤{{ WEEKLY_MAX_DTE }}D</span></a>
+  <div class="search-wrap">
+    <form action="{{ url_for('search') }}" method="get" class="search-form" autocomplete="off">
+      <input type="text" id="global-search" name="q" placeholder="Search any ticker — QCOM, AMD, BOIL…" autocomplete="off" class="search-input"
+             value="{{ request.args.get('q', '') }}">
+      <button type="submit" class="search-btn">Analyze</button>
+    </form>
+    <div id="typeahead" class="typeahead" hidden></div>
+  </div>
+  <div id="session-badge" class="session-badge" hidden>
+    <span id="session-label">—</span>
+    <span class="session-dot"></span>
+    <span id="session-quality">—</span>
+  </div>
+  <nav class="topnav">
+    {# Primary nav — what you trade off of, every day. #}
+    <a href="{{ url_for('today_page') }}" class="{% if request.endpoint == 'today_page' %}active{% endif %}">★ Today</a>
+    <a href="{{ url_for('premarket_page') }}" class="{% if request.endpoint == 'premarket_page' %}active{% endif %}">Premarket</a>
+    <a href="{{ url_for('paper_page') }}" class="{% if request.endpoint == 'paper_page' %}active{% endif %}">Paper</a>
+    <a href="{{ url_for('swing_page') }}" class="{% if request.endpoint == 'swing_page' %}active{% endif %}">Swing</a>
+    <a href="{{ url_for('tickers_page') }}" class="{% if request.endpoint == 'tickers_page' %}active{% endif %}">📋 Tickers</a>
+
+    {# MISC dropdown — diagnostic + reference pages, available but out of the way. #}
+    <div class="nav-misc">
+      <button type="button" class="nav-misc-toggle" id="nav-misc-toggle">MISC ▾</button>
+      <div class="nav-misc-menu" id="nav-misc-menu" hidden>
+        <a href="{{ url_for('index') }}">Dashboard</a>
+        <a href="{{ url_for('all_setups') }}">Setups</a>
+        <a href="{{ url_for('trades_page') }}">Trades</a>
+        <a href="{{ url_for('alerts_log_page') }}">Alerts log</a>
+        <a href="{{ url_for('journal_page') }}">Journal</a>
+        <a href="{{ url_for('edge_page') }}">Edge</a>
+        <a href="{{ url_for('alert_lab_page') }}">Lab</a>
+        <a href="{{ url_for('backtests_index') }}">Backtests</a>
+      </div>
+    </div>
+
+    <a id="ai-budget-badge" class="ai-budget-badge" href="#" title="Loading…"
+       style="display:none;"><span id="ai-budget-text">$0.00</span></a>
+    <script>
+      (function() {
+        function refreshBudget() {
+          fetch('/api/ai/usage').then(r => r.json()).then(d => {
+            const el = document.getElementById('ai-budget-badge');
+            const t = document.getElementById('ai-budget-text');
+            if (!el || !t) return;
+            el.style.display = 'inline-flex';
+            const spend = (d.month_spend || 0).toFixed(2);
+            const cap = (d.cap || 0).toFixed(0);
+            const pct = d.pct || 0;
+            t.textContent = '🧠 $' + spend + ' / $' + cap;
+            el.title = 'AI usage this month — ' + d.calls + ' calls · ' + pct.toFixed(1) + '% of cap';
+            el.classList.toggle('over', !!d.over);
+            el.classList.toggle('warn', pct > 70 && !d.over);
+          }).catch(() => {});
+        }
+        refreshBudget();
+        setInterval(refreshBudget, 5 * 60 * 1000);  // every 5 min
+      })();
+    </script>
+    <button id="grenade-toggle" class="grenade-btn" type="button" title="Toggle grenade-trade sound alerts (≥$250K, short DTE)">
+      <span id="grenade-icon">🔔</span><span id="grenade-label">GRENADES</span>
+    </button>
+    <button id="grenade-preview" class="grenade-preview-btn" type="button" title="Test alert sound (grenade + mega chimes)">🔊 Test</button>
+    <span id="feed-status" class="feed-status" title="Data feed status — loading…"></span>
+    <a href="#" id="health-dot" class="health-dot health-unknown" title="System health — checking…">●</a>
+  </nav>
+  <script>
+    // MISC dropdown — click to toggle, click outside to close
+    (function() {
+      const tog = document.getElementById('nav-misc-toggle');
+      const menu = document.getElementById('nav-misc-menu');
+      if (!tog || !menu) return;
+      tog.addEventListener('click', e => {
+        e.stopPropagation();
+        menu.hidden = !menu.hidden;
+      });
+      document.addEventListener('click', e => {
+        if (!menu.contains(e.target) && e.target !== tog) menu.hidden = true;
+      });
+    })();
+  </script>
+</header>
+
+<!-- Live index pulse strip (SPY/QQQ/IWM, ~5s polling) -->
+<div id="pulse-strip" class="pulse-strip"></div>
+
+<main class="app-shell">
+  <div class="content">
+    {% block content %}{% endblock %}
+  </div>
+
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-section">
+      <div class="sidebar-header">
+        <span>🔥 Active alerts</span>
+        <span class="sidebar-refresh muted" id="sidebar-time">—</span>
+      </div>
+      <div id="sidebar-setups" class="sidebar-list">
+        <div class="sidebar-empty muted">Loading…</div>
+      </div>
+      <details id="sidebar-observed-wrap" class="sidebar-observed" hidden>
+        <summary>
+          <span class="sb-observed-icon">👁️</span>
+          <span class="sb-observed-label">Observed</span>
+          <span class="sb-observed-count" id="sidebar-observed-count">0</span>
+        </summary>
+        <div id="sidebar-observed" class="sidebar-list sidebar-list-observed"></div>
+      </details>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-header">
+        <span>📊 Recent Flow</span>
+        <span class="muted" style="font-size:10px;">last 30m</span>
+      </div>
+      <div id="sidebar-alerts" class="sidebar-list">
+        <div class="sidebar-empty muted">No recent alerts.</div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script>
+function timeAgo(unix) {
+  const s = Math.floor(Date.now() / 1000 - unix);
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  return Math.floor(s / 3600) + 'h';
+}
+function formatAge(sec) {
+  if (sec < 60) return sec + 's';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm' + (sec % 60 ? ' ' + (sec % 60) + 's' : '');
+  return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
+}
+
+// Live tick — updates setup ages every second so timers stay current between sidebar refreshes
+setInterval(() => {
+  const now = Date.now();
+  document.querySelectorAll('[data-age-tick]').forEach(el => {
+    const parent = el.closest('[data-seen-at]');
+    if (!parent) return;
+    const seenAt = parseInt(parent.getAttribute('data-seen-at') || '0', 10);
+    if (!seenAt) return;
+    const ageSec = Math.max(0, Math.round((now - seenAt) / 1000));
+    el.textContent = formatAge(ageSec);
+    el.classList.toggle('sb-age-fresh', ageSec < 60);
+    el.classList.toggle('sb-age-mid', ageSec >= 60 && ageSec < 300);
+    el.classList.toggle('sb-age-stale', ageSec >= 300);
+  });
+}, 1000);
+
+async function refreshSidebar() {
+  try {
+    const r = await fetch('/api/sidebar');
+    if (!r.ok) return;
+    const data = await r.json();
+    document.getElementById('sidebar-time').textContent = 'updated ' + new Date().toLocaleTimeString();
+
+    // Setups — chime on any NEW high-confidence setup (conf ≥ 75), track first-seen timestamps
+    const HIGH_CONF_THRESHOLD = 75;
+    const setupsEl = document.getElementById('sidebar-setups');
+    if (data.setups && data.setups.length) {
+      const nowMs = Date.now();
+      // setupFirstSeen: { id: firstSeenEpochMs } persisted across reloads
+      const firstSeen = JSON.parse(localStorage.getItem('shanseeker.setupFirstSeen') || '{}');
+      const allIds = data.setups.map(s => `${s.ticker}-${s.setup_type}-${s.direction}`);
+      const highConfIds = new Set(data.setups
+        .filter(s => s.confidence >= HIGH_CONF_THRESHOLD)
+        .map(s => `${s.ticker}-${s.setup_type}-${s.direction}`));
+      const setupsInited = localStorage.getItem('shanseeker.setupsInit') === '1';
+      const newHighConf = [];
+      // For each setup currently visible, record first-seen if missing
+      for (const id of allIds) {
+        if (!(id in firstSeen)) {
+          firstSeen[id] = nowMs;
+          if (highConfIds.has(id) && setupsInited) newHighConf.push(id);
+        }
+      }
+      // Garbage-collect: drop firstSeen entries that no longer appear
+      const currentSet = new Set(allIds);
+      for (const id of Object.keys(firstSeen)) {
+        if (!currentSet.has(id)) delete firstSeen[id];
+      }
+      localStorage.setItem('shanseeker.setupFirstSeen', JSON.stringify(firstSeen));
+      localStorage.setItem('shanseeker.setupsInit', '1');
+      if (newHighConf.length > 0 && !isMuted()) {
+        const n = Math.min(newHighConf.length, 3);
+        for (let i = 0; i < n; i++) setTimeout(playSetupChime, i * 350);
+        console.log('[alert] chiming', n, 'new high-conf setup(s):', newHighConf.slice(0, n));
+      }
+
+      // Classify each setup as ACTIVE (actionable now) vs OBSERVED (background).
+      //
+      // ACTIVE means: "look at this card right now, something might happen."
+      //   - Trade-lifecycle states: entered / partial / looking_to_enter /
+      //     approaching_target / confirmed_waiting_fire / active
+      //   - HIGH-CONF (≥90) candidates in the confirm-gate ("MIMIR WAITING"):
+      //     these will auto-paper as soon as price ticks 0.15% favorable —
+      //     they're the closest thing to imminent fires the system has, so
+      //     they belong front and center, not hidden in the observed bucket.
+      //
+      // OBSERVED means: "ignore unless you want context."
+      //   - Terminal outcomes (hit_target, stopped_out, invalidated, expired, closed)
+      //   - Gate-rejected setups
+      //   - Low-conf candidates still observing
+      const ACTIVE_STATES = new Set([
+        'entered', 'partial',
+        'looking_to_enter', 'approaching_target',
+        'confirmed_waiting_fire', 'active',
+      ]);
+      const ACTIVE_CONF_FLOOR = 90;  // confirm-gate candidates ≥ this are imminent
+      function isActive(s) {
+        const lc = s.lifecycle;
+        if (!lc) return false;
+        // High-conf candidates in pre-fire watching state get promoted —
+        // these are the "MIMIR WAITING — confirm-gate holding" cards.
+        if (lc.state === 'watching' && (s.confidence || 0) >= ACTIVE_CONF_FLOOR) {
+          return true;
+        }
+        // Other pre-fire candidates and terminal states → observed
+        if (!s.alert_id && s.from_candidate_table) return false;
+        return ACTIVE_STATES.has(lc.state);
+      }
+      const renderCard = s => {
+        const cls = s.direction;
+        const target = s.target_strike ? '$' + s.target_strike.toFixed(2) : '—';
+        const tone = s.horizon_tone || 'weekly';
+        const label = s.horizon_label || (s.horizon || '').toUpperCase();
+        const dte = s.horizon_dte || '';
+        const id = `${s.ticker}-${s.setup_type}-${s.direction}`;
+        const seenAt = firstSeen[id] || nowMs;
+        const ageSec = Math.max(0, Math.round((nowMs - seenAt) / 1000));
+        // Fresh = < 60s; medium = < 5m; stale = older
+        const freshClass = ageSec < 60 ? 'sb-age-fresh' : (ageSec < 300 ? 'sb-age-mid' : 'sb-age-stale');
+        // 1-minute new-alert flash: any setup younger than 60s gets the flash class
+        const flashClass = ageSec < 60 ? 'sb-flash-new' : '';
+        // Trade idea — "BUY NVDA $240C 0DTE" line beneath the setup
+        const ti = s.trade_idea;
+        const tradeIdeaLine = ti
+          ? `<div class="sb-trade ${cls}">${ti.fast_thesis}${ti.target_1 ? ` <span class="sb-trade-tgt muted">→ $${ti.target_1.toFixed(2)}</span>` : ''}</div>`
+          : '';
+        // Lifecycle pill (Watching / Looking to enter / Looking to close / In trade / Invalidated / etc.)
+        const lc = s.lifecycle;
+        let lifecycleLine = '';
+        if (lc) {
+          // Candidate-only cards (collector saw it + pinged Discord, but current
+          // cycle detection no longer producing it) get an extra "observed" suffix
+          const suffix = s.from_candidate_table ? ' · observed' : '';
+          lifecycleLine = `<div class="sb-lifecycle" style="margin-top:5px; padding:3px 8px; background:${lc.color}1a; border:1px solid ${lc.color}55; border-radius:4px; font-size:10.5px; font-weight:600; color:${lc.color}; letter-spacing:0.2px;">
+            ${lc.icon} ${lc.label.toUpperCase()}${suffix}
+          </div>`;
+        }
+        // Mimir's auto-paper position on this setup (only when conf>=90 fired + opened)
+        const mp = s.mimir_position;
+        let mimirLine = '';
+        if (mp && mp.entry_premium) {
+          const pnlPct = mp.pnl_pct || 0;
+          const entry = mp.entry_premium || 0;
+          const current = mp.current_premium || 0;
+          const contracts = mp.contracts || 1;
+          // Dollar P&L: (current - entry) * 100 * contracts
+          const pnlDollars = (current - entry) * 100 * contracts;
+          const pnlClass = pnlPct >= 0 ? 'bull' : 'bear';
+          const pnlSign = pnlPct >= 0 ? '+' : '';
+          const dollSign = pnlDollars >= 0 ? '+' : '';
+          const tag = (mp.status === 'partial_t1') ? '💰 MIMIR — TOOK T1' : '✅ MIMIR IS IN';
+          const tagColor = pnlPct >= 0 ? '#78e68c' : '#ff8080';
+          const cp = mp.is_call ? 'C' : 'P';
+          mimirLine = `<div class="sb-mimir" style="margin-top:6px; padding:6px 8px; background:rgba(120,230,140,0.07); border:1px solid ${pnlPct >= 0 ? 'rgba(120,230,140,0.35)' : 'rgba(255,128,128,0.35)'}; border-radius:6px; font-size:11px; line-height:1.45;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
+              <span style="font-weight:700; color:${tagColor}; letter-spacing:0.3px;">${tag}</span>
+              <span class="${pnlClass}" style="font-weight:800; font-size:13px;">${pnlSign}${pnlPct.toFixed(1)}%</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px;">
+              <span class="muted">$${(mp.strike||0).toFixed(0)}${cp} · ${contracts} con</span>
+              <span class="${pnlClass}" style="font-weight:700;">${dollSign}$${pnlDollars.toFixed(2)}</span>
+            </div>
+            <div class="muted" style="font-size:10px; margin-top:2px;">
+              Entry $${entry.toFixed(2)} → Now $${current.toFixed(2)}
+            </div>
+          </div>`;
+        } else if (s.confidence >= 90) {
+          // Conf>=90 should have triggered auto-paper but no position exists yet.
+          // Most likely: confirm-gate is still holding it (favorable-first not yet proven).
+          mimirLine = `<div class="sb-mimir" style="margin-top:6px; padding:5px 8px; background:rgba(157,128,255,0.06); border:1px solid rgba(157,128,255,0.25); border-radius:6px; font-size:10.5px; line-height:1.4; color:#9d80ff;">
+            ⏳ <span style="font-weight:700;">MIMIR WAITING</span> <span class="muted">— confirm-gate holding (will auto-paper 1 contract when price confirms)</span>
+          </div>`;
+        }
+        const idTag = s.alert_id
+          ? `<span class="sb-alert-id" title="alert #${s.alert_id}">#${s.alert_id}</span>`
+          : (s.from_candidate_table ? `<span class="sb-alert-id muted" title="candidate (not yet fired)">·</span>` : '');
+        return `<a class="sb-setup ${cls} ${flashClass}" href="/ticker/${s.ticker}" data-setup-id="${id}" data-seen-at="${seenAt}">
+          <div class="sb-row">
+            <span class="sb-ticker">${s.ticker}</span>
+            ${idTag}
+            <span class="sb-age ${freshClass}" data-age-tick="1">${formatAge(ageSec)}</span>
+            <span class="sb-conf">${s.confidence}</span>
+          </div>
+          <div class="sb-meta">
+            <span class="sb-type">${s.setup_type.replace(/_/g, ' ')}</span>
+            <span class="sb-dir ${cls}">${s.direction}</span>
+            <span class="dte-pill dte-pill-${tone}">${label}</span>
+          </div>
+          ${tradeIdeaLine}
+          <div class="sb-target muted">→ ${target} <span style="opacity:0.7;">· ${dte}</span></div>
+          ${lifecycleLine}
+          ${mimirLine}
+        </a>`;
+      };
+
+      // Split + render to two containers
+      const activeSetups = data.setups.filter(isActive);
+      const observedSetups = data.setups.filter(s => !isActive(s));
+      setupsEl.innerHTML = activeSetups.length
+        ? activeSetups.map(renderCard).join('')
+        : '<div class="sidebar-empty muted">No active alerts. Watch the Observed list below for setups still in confirm-gate.</div>';
+
+      const observedWrap = document.getElementById('sidebar-observed-wrap');
+      const observedEl = document.getElementById('sidebar-observed');
+      const observedCount = document.getElementById('sidebar-observed-count');
+      if (observedSetups.length) {
+        observedWrap.hidden = false;
+        observedEl.innerHTML = observedSetups.map(renderCard).join('');
+        observedCount.textContent = observedSetups.length;
+      } else {
+        observedWrap.hidden = true;
+        observedEl.innerHTML = '';
+      }
+    } else {
+      setupsEl.innerHTML = '<div class="sidebar-empty muted">No high-confidence setups right now.</div>';
+      const observedWrap = document.getElementById('sidebar-observed-wrap');
+      if (observedWrap) observedWrap.hidden = true;
+    }
+
+    // BIG PRINT — institutional-size single prints get the phone ring.
+    // Distinct seen-set so a ring never double-fires across refreshes/pages.
+    try {
+      const bp = await fetch('/api/big-prints');
+      if (bp.ok) {
+        const bpd = await bp.json();
+        const seenBP = JSON.parse(localStorage.getItem('shanseeker.seenBigPrints') || '[]');
+        const seenBPSet = new Set(seenBP);
+        const freshBP = (bpd.prints || []).filter(p => !seenBPSet.has(p.id));
+        const bpInited = localStorage.getItem('shanseeker.bpInit') === '1';
+        if (freshBP.length && bpInited && !isMuted()) {
+          playBigPrintRing();
+          console.log('[alert] 🚨 BIG PRINT ring:', freshBP.map(p => p.ticker + ' #' + p.id));
+        }
+        localStorage.setItem('shanseeker.bpInit', '1');
+        const mergedBP = [...new Set([...(bpd.prints || []).map(p => p.id), ...seenBP])].slice(0, 100);
+        localStorage.setItem('shanseeker.seenBigPrints', JSON.stringify(mergedBP));
+      }
+    } catch (e) { /* ring is best-effort */ }
+
+    // Flow alerts
+    const alertsEl = document.getElementById('sidebar-alerts');
+    if (data.alerts && data.alerts.length) {
+      // Detect new MEGA and grenade alerts since last refresh — MEGA gets distinct louder chime
+      const seen = JSON.parse(localStorage.getItem('shanseeker.seenAlertIds') || '[]');
+      const seenSet = new Set(seen);
+      const unseenAlerts = data.alerts.filter(a => !seenSet.has(a.id));
+      const newMegas = unseenAlerts.filter(a => a.is_mega);
+      const newGrenades = unseenAlerts.filter(a => a.is_grenade && !a.is_mega);
+      const alertsInited = localStorage.getItem('shanseeker.alertsInit') === '1';
+      if (!isMuted() && alertsInited) {
+        // MEGA chimes play first (priority) — up to 2, more spaced
+        const m = Math.min(newMegas.length, 2);
+        for (let i = 0; i < m; i++) setTimeout(playMegaChime, i * 500);
+        // Then standard grenade chimes
+        const n = Math.min(newGrenades.length, 3);
+        for (let i = 0; i < n; i++) setTimeout(playGrenadeChime, (m * 500) + i * 280);
+      }
+      localStorage.setItem('shanseeker.alertsInit', '1');
+      // Persist all current alert IDs as seen
+      const allIds = data.alerts.map(a => a.id);
+      // Keep last 200 to bound storage
+      const merged = [...new Set([...allIds, ...seen])].slice(0, 200);
+      localStorage.setItem('shanseeker.seenAlertIds', JSON.stringify(merged));
+
+      alertsEl.innerHTML = data.alerts.map(a => {
+        const cls = a.is_call ? 'bull' : 'bear';
+        const cp = a.is_call ? 'CALL' : 'PUT';
+        const strike = a.strike ? '$' + a.strike.toFixed(0) : '—';
+        const prem = a.alert_premium >= 1e6
+          ? '$' + (a.alert_premium / 1e6).toFixed(1) + 'M'
+          : '$' + (a.alert_premium / 1e3).toFixed(0) + 'K';
+        const dteBadge = a.dte !== null && a.dte !== undefined
+          ? `<span class="sb-dte sb-dte-${a.bucket}">${a.dte <= 0 ? '0DTE' : a.dte + 'd'}</span>`
+          : '';
+        const tierBadge =
+          a.is_mega ? '<span class="sb-mega" title="' + (a.tier_reason||'') + '">💎</span>'
+          : a.is_grenade ? '<span class="sb-grenade" title="' + (a.tier_reason||'') + '">💥</span>'
+          : a.is_noise ? '<span class="sb-snooze" title="' + (a.tier_reason||'') + '">💤</span>'
+          : '';
+        const tierClass = a.is_mega ? 'sb-alert-mega' : (a.is_grenade ? 'sb-alert-grenade' : (a.is_noise ? 'sb-alert-noise' : ''));
+        // Build mirror trade plan line if we have entry data + tier is actionable
+        let planLine = '';
+        if (a.trade_plan) {
+          const tp = a.trade_plan;
+          const tierLabel = a.is_mega ? '💎 MIRROR' : (a.is_grenade ? '💥 MIRROR' : 'MIRROR');
+          planLine = `<div class="sb-plan ${cls}">
+            <span class="sb-plan-tier">${tierLabel}</span>
+            <span class="sb-plan-entry">@$${tp.entry_premium.toFixed(2)}</span>
+            <span class="sb-plan-tgt">T1 $${tp.target_1_premium.toFixed(2)} <span class="sb-plan-pct">+25%</span> · T2 $${tp.target_2_premium.toFixed(2)} <span class="sb-plan-pct">+50%</span></span>
+            <span class="sb-plan-stop">SL $${tp.stop_premium.toFixed(2)} <span class="sb-plan-pct">-40%</span></span>
+          </div>`;
+        }
+        return `<a class="sb-alert ${tierClass}" href="/ticker/${a.underlying}">
+          <div class="sb-row">
+            <span class="sb-ticker">${tierBadge}${a.underlying}</span>
+            <span class="muted sb-ago">${timeAgo(a.captured_at)}</span>
+          </div>
+          <div class="sb-meta">
+            <span class="sb-type">${a.alert_name}</span>
+            <span class="sb-dir ${cls}">${cp} ${strike}</span>
+            ${dteBadge}
+          </div>
+          <div class="sb-target muted">${prem}</div>
+          ${planLine}
+        </a>`;
+      }).join('');
+    } else {
+      alertsEl.innerHTML = '<div class="sidebar-empty muted">No recent flow alerts.</div>';
+    }
+  } catch (e) {
+    console.warn('sidebar refresh failed', e);
+  }
+}
+
+// ---------- Grenade alert sound (Web Audio API, no asset file) ----------
+function isMuted() {
+  return localStorage.getItem('shanseeker.grenadeMuted') === '1';
+}
+function setMuted(v) {
+  localStorage.setItem('shanseeker.grenadeMuted', v ? '1' : '0');
+  updateGrenadeButton();
+}
+function updateGrenadeButton() {
+  const btn = document.getElementById('grenade-toggle');
+  const icon = document.getElementById('grenade-icon');
+  if (!btn) return;
+  if (isMuted()) {
+    btn.classList.add('muted-state');
+    icon.textContent = '🔕';
+  } else {
+    btn.classList.remove('muted-state');
+    icon.textContent = '🔔';
+  }
+}
+let _audioCtx = null;
+let _audioUnlocked = false;
+function _ensureAudio() {
+  if (!_audioCtx) {
+    try { _audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch (e) { return null; }
+  }
+  return _audioCtx;
+}
+// Returns a Promise<AudioContext|null> that resolves only AFTER resume() completes.
+// Critical: scheduling osc.start(now + N) on a suspended context schedules at a
+// time that has already passed by the time resume() finishes — result is silence.
+function _audioReady() {
+  const ctx = _ensureAudio();
+  if (!ctx) return Promise.resolve(null);
+  if (ctx.state === 'running') return Promise.resolve(ctx);
+  return ctx.resume().then(() => ctx).catch(() => null);
+}
+// Browsers block audio until a user gesture. Unlock on the FIRST interaction
+// anywhere on the page, so timer-fired alert chimes (MEGA/grenade/setup) play.
+// Without this, auto-alerts are silent until you happen to click something.
+(function installAudioUnlock() {
+  function unlock() {
+    _audioReady().then(ctx => {
+      if (!ctx) return;
+      // Play a 0-volume blip to fully unlock on stricter browsers (iOS/Safari).
+      try {
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        g.gain.value = 0; o.connect(g); g.connect(ctx.destination);
+        o.start(); o.stop(ctx.currentTime + 0.01);
+      } catch (e) {}
+      _audioUnlocked = true;
+      ['click', 'keydown', 'touchstart'].forEach(evt =>
+        document.removeEventListener(evt, unlock, true));
+    });
+  }
+  ['click', 'keydown', 'touchstart'].forEach(evt =>
+    document.addEventListener(evt, unlock, true));
+})();
+function playGrenadeChime() {
+  _audioReady().then(ctx => {
+    if (!ctx) return;
+    // Two-tone "ding-ding" — short, attention-grabbing, not annoying
+    const now = ctx.currentTime;
+    [880, 1320].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const start = now + i * 0.09;
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    });
+  }).catch(e => console.warn('grenade chime failed', e));
+}
+function playMegaChime() {
+  _audioReady().then(ctx => {
+    if (!ctx) return;
+    // Three rising tones — louder, longer than grenade. Says "big money just moved."
+    const now = ctx.currentTime;
+    [784, 1175, 1568].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const start = now + i * 0.10;
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.32, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.32);
+      osc.start(start);
+      osc.stop(start + 0.34);
+    });
+  }).catch(e => console.warn('mega chime failed', e));
+}
+function playBigPrintRing() {
+  _audioReady().then(ctx => {
+    if (!ctx) return;
+    // Classic telephone ringback — 440Hz + 480Hz summed (the real Bell
+    // ringback pair, beats at 40Hz) in two bursts: "ring… ring…".
+    // Unmistakably different from every chime: this one means an
+    // institutional-size single print just hit the tape.
+    const now = ctx.currentTime;
+    [0, 0.85].forEach(burstStart => {
+      [440, 480].forEach(freq => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        const start = now + burstStart;
+        const dur = 0.6;
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(0.18, start + 0.02);
+        gain.gain.setValueAtTime(0.18, start + dur - 0.06);
+        gain.gain.linearRampToValueAtTime(0.0001, start + dur);
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      });
+    });
+  }).catch(e => console.warn('big print ring failed', e));
+}
+function playSetupChime() {
+  _audioReady().then(ctx => {
+    if (!ctx) return;
+    // Falling two-tone "dong-dong" — lower register than grenades, signals reversal setups
+    const now = ctx.currentTime;
+    [660, 440].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const start = now + i * 0.14;
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.18, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.30);
+      osc.start(start);
+      osc.stop(start + 0.32);
+    });
+  }).catch(e => console.warn('setup chime failed', e));
+}
+document.addEventListener('DOMContentLoaded', () => {
+  updateGrenadeButton();
+  const btn = document.getElementById('grenade-toggle');
+  if (btn) btn.addEventListener('click', () => setMuted(!isMuted()));
+  const pv = document.getElementById('grenade-preview');
+  // Click = TEST the alert sound: plays grenade then mega (the exact sounds a
+  // live MEGA/grenade alert triggers). If you hear these, audio works — any
+  // silence on live alerts just means none have fired in the last 30 min.
+  if (pv) {
+    pv.addEventListener('click', () => {
+      _ensureAudio();
+      playGrenadeChime();
+      setTimeout(playMegaChime, 700);
+      setTimeout(playBigPrintRing, 1600);
+    });
+    pv.title = 'Test alert sounds — grenade chime, mega chime, then the BIG PRINT phone ring';
+  }
+});
+
+refreshSidebar();
+setInterval(refreshSidebar, 30000);
+
+// ---------- Live index pulse strip ----------
+function fmtChange(c, cp) {
+  if (c == null) return '<span class="muted">—</span>';
+  const cls = c >= 0 ? 'bull' : 'bear';
+  const sign = c >= 0 ? '+' : '';
+  return `<span class="${cls}">${sign}${c.toFixed(2)} (${sign}${cp.toFixed(2)}%)</span>`;
+}
+async function refreshPulse() {
+  try {
+    const r = await fetch('/api/pulse');
+    if (!r.ok) return;
+    const d = await r.json();
+    const el = document.getElementById('pulse-strip');
+    if (!d.pulse || !d.pulse.length) { el.innerHTML=''; return; }
+    el.innerHTML = d.pulse.map(p => {
+      const dir = (p.change ?? 0) >= 0 ? 'bull' : 'bear';
+      return `<a class="pulse-chip pulse-${dir}" href="/ticker/${p.ticker}">
+        <span class="pulse-tk">${p.ticker}</span>
+        <span class="pulse-px">$${p.price.toFixed(2)}</span>
+        <span class="pulse-ch">${fmtChange(p.change, p.change_pct)}</span>
+      </a>`;
+    }).join('');
+    // Update session badge from any pulse entry (they all share session/quality)
+    const first = d.pulse[0];
+    if (first) {
+      const sb = document.getElementById('session-badge');
+      const sl = document.getElementById('session-label');
+      const sq = document.getElementById('session-quality');
+      const sessionMap = {pre:'PRE', rth:'RTH', post:'POST', closed:'CLOSED'};
+      sl.textContent = sessionMap[first.session] || first.session.toUpperCase();
+      sq.textContent = first.time_quality.toUpperCase() + ' QUALITY';
+      sb.className = 'session-badge sess-' + first.session + ' qual-' + first.time_quality;
+      sb.hidden = false;
+    }
+  } catch (e) { console.warn('pulse refresh failed', e); }
+}
+refreshPulse();
+setInterval(refreshPulse, 5000);
+
+// ---------- Per-ticker live header (only fires on a ticker page) ----------
+async function refreshHeaderQuote() {
+  const el = document.getElementById('lab-header-live');
+  if (!el) return;
+  const ticker = el.dataset.ticker;
+  if (!ticker) return;
+  try {
+    const r = await fetch('/api/quote/' + ticker);
+    if (!r.ok) return;
+    const q = await r.json();
+    const px = document.getElementById('lab-live-price');
+    const ch = document.getElementById('lab-live-change');
+    const age = document.getElementById('lab-live-age');
+    if (px) px.textContent = '$' + q.price.toFixed(2);
+    if (ch) {
+      if (q.change != null) {
+        const cls = q.change >= 0 ? 'bull' : 'bear';
+        const sign = q.change >= 0 ? '+' : '';
+        ch.className = 'lab-change ' + cls;
+        ch.textContent = `${sign}${q.change.toFixed(2)} (${sign}${q.change_pct.toFixed(2)}%)`;
+      }
+    }
+    if (age) {
+      age.textContent = q.age_seconds < 60
+        ? `· ${Math.floor(q.age_seconds)}s ago`
+        : `· ${Math.floor(q.age_seconds/60)}m ago`;
+    }
+  } catch (e) { /* swallow */ }
+}
+refreshHeaderQuote();
+setInterval(refreshHeaderQuote, 5000);
+
+// ---------- Typeahead search ----------
+(function setupTypeahead() {
+  const input = document.getElementById('global-search');
+  const dd = document.getElementById('typeahead');
+  if (!input || !dd) return;
+  const WATCHLIST = {{ watchlist_all | tojson }};
+  function recents() {
+    try { return JSON.parse(localStorage.getItem('shanseeker.recents') || '[]'); } catch(e) { return []; }
+  }
+  function pushRecent(t) {
+    const r = recents().filter(x => x !== t);
+    r.unshift(t); localStorage.setItem('shanseeker.recents', JSON.stringify(r.slice(0,10)));
+  }
+  function render(items, label) {
+    if (!items.length) return '';
+    return `<div class="ta-section"><div class="ta-label">${label}</div>${
+      items.map(t => `<a class="ta-item" href="/ticker/${t}">${t}</a>`).join('')
+    }</div>`;
+  }
+  function update() {
+    const q = (input.value || '').toUpperCase().trim();
+    const rec = recents();
+    let html = '';
+    if (q) {
+      // Filter watchlist + recents by prefix
+      const wl = (WATCHLIST || []).filter(t => t.startsWith(q));
+      const rc = rec.filter(t => t.startsWith(q) && !wl.includes(t));
+      html = render(wl, 'WATCHLIST') + render(rc, 'RECENT');
+      if (!html) html = `<div class="ta-section"><div class="ta-empty">Press Enter to fetch <b>${q}</b></div></div>`;
+    } else {
+      html = render(rec.slice(0,6), 'RECENT') + render((WATCHLIST||[]).slice(0,10), 'WATCHLIST');
+    }
+    dd.innerHTML = html;
+    dd.hidden = !html;
+  }
+  input.addEventListener('focus', update);
+  input.addEventListener('input', update);
+  input.addEventListener('blur', () => setTimeout(() => { dd.hidden = true; }, 150));
+  input.closest('form').addEventListener('submit', () => {
+    const q = (input.value||'').toUpperCase().trim().replace(/[^A-Z0-9]/g,'');
+    if (q) pushRecent(q);
+  });
+  // Keyboard "/" focuses search
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+      e.preventDefault(); input.focus();
+    }
+  });
+})();
+
+// Trades-watchlist badge: shows active count next to the "Trades" nav link.
+(function trackTradesCount() {
+  const badge = document.getElementById('trades-badge');
+  if (!badge) return;
+  async function refresh() {
+    try {
+      const r = await fetch('/api/swing/trades/count');
+      const d = await r.json();
+      const n = (d.watching || 0) + (d.entered || 0);
+      if (n > 0) { badge.textContent = n; badge.style.display = 'inline-block'; }
+      else { badge.style.display = 'none'; }
+    } catch (e) { /* fine */ }
+  }
+  refresh();
+  setInterval(refresh, 30000);
+})();
+</script>
+
+<style>
+.trades-badge {
+  display: inline-block;
+  margin-left: 5px;
+  background: var(--accent);
+  color: white;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 9px;
+  vertical-align: middle;
+}
+.health-dot {
+  margin-left: 8px;
+  font-size: 14px;
+  text-decoration: none;
+  cursor: default;
+  vertical-align: middle;
+}
+.health-ok      { color: #22c55e; }
+.health-warn    { color: #fbbf24; }
+.health-down    { color: #ef4444; }
+.health-unknown { color: #64748b; }
+
+/* Per-feed status pills in the topbar */
+.feed-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+  vertical-align: middle;
+}
+.feed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 9px;
+  background: rgba(148,163,184,0.10);
+  border: 1px solid rgba(148,163,184,0.18);
+  cursor: default;
+  white-space: nowrap;
+}
+.feed-pill .fp-dot { font-size: 9px; line-height: 1; }
+.feed-pill .fp-label { color: #cbd5e1; }
+/* status → dot color */
+.fp-ok       .fp-dot { color: #22c55e; }
+.fp-idle     .fp-dot { color: #22c55e; opacity: 0.55; }
+.fp-fallback .fp-dot { color: #38bdf8; }
+.fp-warn     .fp-dot { color: #fbbf24; }
+.fp-quota    .fp-dot { color: #f59e0b; }
+.fp-off      .fp-dot { color: #64748b; }
+.fp-down     .fp-dot { color: #ef4444; }
+.fp-unknown  .fp-dot { color: #64748b; }
+/* louder feeds (problem states) get a tinted background */
+.feed-pill.fp-down    { background: rgba(239,68,68,0.12);  border-color: rgba(239,68,68,0.4); }
+.feed-pill.fp-quota   { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.4); }
+.feed-pill.fp-fallback{ background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.4); }
+</style>
+<script>
+(function trackHealth() {
+  const dot = document.getElementById('health-dot');
+  if (!dot) return;
+  function fmtAge(s) {
+    if (s == null) return 'n/a';
+    if (s < 90) return s + 's';
+    if (s < 3600) return Math.round(s/60) + 'm';
+    return Math.round(s/3600) + 'h';
+  }
+  async function refresh() {
+    try {
+      const d = await (await fetch('/health')).json();
+      dot.classList.remove('health-ok','health-warn','health-down','health-unknown');
+      dot.classList.add('health-' + (d.status || 'unknown'));
+      const coll = d.collector ? `collector ${fmtAge(d.collector.beat_age_sec)} ago (cycle ${d.collector.cycle})` : 'collector: never started';
+      const snap = `snapshots ${fmtAge(d.latest_snapshot_age_sec)} ago`;
+      const reasons = (d.reasons && d.reasons.length) ? '\n• ' + d.reasons.join('\n• ') : '';
+      dot.title = `System: ${(d.status||'?').toUpperCase()}\n${coll}\n${snap}${reasons}`;
+    } catch (e) {
+      dot.classList.remove('health-ok','health-warn','health-down','health-unknown');
+      dot.classList.add('health-unknown');
+      dot.title = 'Health check failed';
+    }
+  }
+  refresh();
+  setInterval(refresh, 30000);
+})();
+
+// Per-feed status pills (InsightSentry / Bullflow / Anthropic / yfinance).
+(function trackFeeds() {
+  const box = document.getElementById('feed-status');
+  if (!box) return;
+  async function refresh() {
+    try {
+      const d = await (await fetch('/api/feeds')).json();
+      const feeds = d.feeds || [];
+      box.innerHTML = feeds.map(f => {
+        const st = f.status || 'unknown';
+        return `<span class="feed-pill fp-${st}" title="${f.name} — ${st.toUpperCase()}: ${f.detail||''} (${f.role||''})">`
+             + `<span class="fp-dot">●</span><span class="fp-label">${f.abbr||f.name}</span></span>`;
+      }).join('');
+      box.title = 'Data feeds — ' + feeds.map(f => `${f.abbr}:${f.status}`).join('  ');
+    } catch (e) {
+      box.innerHTML = '<span class="feed-pill fp-unknown"><span class="fp-dot">●</span><span class="fp-label">feeds?</span></span>';
+    }
+  }
+  refresh();
+  setInterval(refresh, 60000);
+})();
+</script>
+
+</body>
+</html>

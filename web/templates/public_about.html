@@ -1,0 +1,59 @@
+{% extends "public_base.html" %}
+{% block title %}About — Mimir{% endblock %}
+{% block content %}
+
+<h2 style="margin-bottom: 4px;">ℹ About Mimir</h2>
+
+<div class="public-card" style="margin-top: 16px;">
+  <div style="font-weight: 700; margin-bottom: 8px;">What this is</div>
+  <div style="font-size: 13px; line-height: 1.7;">
+    A personal options-research tool that combines:
+    <ul style="margin-left: 18px; margin-top: 6px;">
+      <li><strong>GEX / gamma exposure</strong> — dealer positioning, gamma walls, gamma flip levels</li>
+      <li><strong>Institutional options flow</strong> — large alerts tagged by quality (mega / grenade / normal)</li>
+      <li><strong>ICT price-action layer</strong> — displacement detection (daily + weekly) with FVG zones</li>
+      <li><strong>Chart context</strong> — multi-timeframe trend, RSI/MACD/ATR, RS vs SPY</li>
+      <li><strong>An honesty layer</strong> — every signal is forward-tracked, and only signals with measured
+          positive expectancy are treated as actionable. Most are <em>WATCH</em>, not <em>PROVEN</em>.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="public-card">
+  <div style="font-weight: 700; margin-bottom: 8px;">What this is NOT</div>
+  <div style="font-size: 13px; line-height: 1.7;">
+    <strong>This is not financial advice.</strong> The signals you see here are personal research output.
+    They are not trade recommendations. They are not vetted by anyone but the individual trader who built this.
+    Markets carry risk; options can go to zero; you can lose money. Do your own DD on every idea.
+  </div>
+</div>
+
+<div class="public-card">
+  <div style="font-weight: 700; margin-bottom: 8px;">The discipline</div>
+  <div style="font-size: 13px; line-height: 1.7;">
+    The tool was built around a hard-learned lesson: <em>confidence scores and win rates lie.</em>
+    A 90%-win-rate setup with a 0.4 MFE:MAE ratio loses money over time. The
+    <span class="pill pill-proven">PROVEN</span> tier requires a real sample (n ≥ 30),
+    positive payoff asymmetry (MFE:MAE ≥ 1.1), and a combined expectancy clearing a real bar.
+    <span class="pill pill-watch">WATCH</span> = still gathering evidence. The default state.
+  </div>
+</div>
+
+<div class="public-card">
+  <div style="font-weight: 700; margin-bottom: 8px;">Data freshness</div>
+  <div style="font-size: 13px; line-height: 1.7;">
+    Live signals depend on the upstream collector running. If you see stale timestamps, the
+    collector is probably down. The system runs on individual hardware; uptime is best-effort.
+  </div>
+</div>
+
+<div class="public-card">
+  <div style="font-weight: 700; margin-bottom: 8px;">If you trade off this</div>
+  <div style="font-size: 13px; line-height: 1.7;">
+    Don't. Or — at minimum — paper-trade for weeks first. Check the
+    <a href="{{ url_for('public_edge') }}" style="color: var(--accent);">Edge scoreboard</a> before treating any signal as
+    actionable. The whole point of the tool is to be honest about what works and what doesn't.
+  </div>
+</div>
+
+{% endblock %}
