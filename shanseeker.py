@@ -1351,6 +1351,13 @@ def main(market_hours_only: bool = True):
                              st["graded"], st["by_outcome"])
                 except Exception as e:
                     log.warning("nightly swing grading failed: %s", e)
+                # EOD scorecard — the one-paragraph evening read (pre-registered
+                # question tallies + day summary). Log + ai_notes + Discord.
+                try:
+                    from lib.eod_scorecard import post_scorecard
+                    post_scorecard()
+                except Exception as e:
+                    log.warning("EOD scorecard failed: %s", e)
             time.sleep(5 * 60)
             continue
         # Re-read watchlist at the start of every cycle — picks up BASE_WATCHLIST
