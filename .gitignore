@@ -1,7 +1,11 @@
 .env
 __pycache__/
 *.pyc
-data/*.db
-data/*.jsonl
+# the entire data dir — the snapshots DB is 17GB with WAL/SHM sidecars,
+# plus live logs and caches; nothing in it is source
+data/
+.pytest_cache/
+alerts_dump.csv
+alerts_table.txt
 .venv/
 .vscode/
