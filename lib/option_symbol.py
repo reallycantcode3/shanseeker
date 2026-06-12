@@ -50,7 +50,11 @@ def listed_expiries(ticker: str) -> list[date]:
             except ValueError:
                 pass
         out.sort()
-        _EXPIRY_CACHE[t] = (out, time.time())
+        # Only cache NON-EMPTY listings: yfinance returns an empty tuple
+        # (without raising) when rate-limited, and caching that for 6h would
+        # degrade all expiry snapping to weekday rules for the session.
+        if out:
+            _EXPIRY_CACHE[t] = (out, time.time())
     except Exception as e:
         log.debug("listed_expiries failed for %s: %s", t, e)
     return out
@@ -142,7 +146,10 @@ def _parse_occ_symbol(occ_sym: str) -> Optional[tuple[str, date, bool, float]]:
 # ticker+expiry must share one chain fetch per sweep or the 20s loop becomes
 # continuous Yahoo polling. 20s TTL matches the management cadence.
 _CHAIN_CACHE: dict[tuple[str, str], tuple[object, float]] = {}
-_CHAIN_TTL_SEC = 20
+# 20 → 30s (2026-06-11): at 20s the TTL exactly matched the management
+# cadence — a guaranteed miss every sweep, i.e. zero cache value. 30s lets
+# consecutive sweeps share one Yahoo fetch per (ticker, expiry).
+_CHAIN_TTL_SEC = 30
 
 
 def _premium_via_yfinance(occ_sym: str) -> Optional[float]:
@@ -176,18 +183,36 @@ def _premium_via_yfinance(occ_sym: str) -> Optional[float]:
                 return None
             _CHAIN_CACHE[cache_key] = (chain, time.time())
             # bound the cache — one entry per (ticker, expiry) is small, but
-            # don't let a long-running process accumulate stale keys forever
+            # don't let a long-running process accumulate stale keys forever.
+            # Snapshot to a list first: this dict is mutated from multiple
+            # threads (collector + mgmt + Flask) and iterating it live can
+            # raise "dictionary changed size during iteration".
             if len(_CHAIN_CACHE) > 64:
-                oldest = min(_CHAIN_CACHE, key=lambda k: _CHAIN_CACHE[k][1])
-                _CHAIN_CACHE.pop(oldest, None)
+                try:
+                    items = list(_CHAIN_CACHE.items())
+                    oldest = min(items, key=lambda kv: kv[1][1])[0]
+                    _CHAIN_CACHE.pop(oldest, None)
+                except (RuntimeError, ValueError):
+                    pass
         df = chain.calls if is_call else chain.puts
         match = df[df["strike"] == strike]
         if match.empty:
-            # Fall back to nearest strike
+            # Fall back to the nearest strike — but ONLY within a tight bound
+            # (council find 2026-06-11): the unbounded version could return a
+            # contract several strikes away tagged as a trusted 'yf' quote.
+            # On a collapsing 0DTE whose strike Yahoo trimmed from the chain,
+            # that richer neighbor's premium kept `current <= eff_stop` from
+            # ever firing — silently disabling the stop on exactly the
+            # position that needed it. Beyond the bound, return None and let
+            # the stale-quote machinery take over (its conservatism is the
+            # honest answer).
             df_copy = df.copy()
             df_copy["dist"] = (df_copy["strike"] - strike).abs()
             match = df_copy.nsmallest(1, "dist")
             if match.empty:
+                return None
+            max_dist = max(0.51, strike * 0.002)   # float-repr wiggle, not a neighbor
+            if float(match.iloc[0]["dist"]) > max_dist:
                 return None
         row = match.iloc[0]
         # Prefer bid/ask MIDPOINT over lastPrice. lastPrice is the most recent
@@ -278,20 +303,15 @@ def current_option_premium_with_source(client, occ_sym: str,
     if price and price > 0:
         return price, "yf"
 
-    # Secondary: yfinance with the NEAREST listed expiry (handles 0DTE-missing case)
+    # Secondary: yfinance with the NEAREST listed expiry (handles 0DTE-missing
+    # case). Uses the 6h-cached listing — the old version hit Yahoo's expiry
+    # endpoint fresh on every miss, +1 uncached call per dead contract per
+    # management sweep.
     try:
-        import yfinance as yf
-        t = yf.Ticker(ticker)
-        if t.options:
-            requested = expiry.strftime("%Y-%m-%d")
-            # Find closest expiry to the one we wanted
-            nearest = min(t.options, key=lambda e: abs(
-                (date_from(e) - expiry).days if (de := date_from(e)) else 9999
-            ))
-            if nearest and nearest != requested:
-                # Build a new OCC for the nearest expiry, try again
-                from datetime import datetime as _dt
-                alt_expiry = _dt.strptime(nearest, "%Y-%m-%d").date()
+        listed = listed_expiries(ticker)
+        if listed:
+            alt_expiry = min(listed, key=lambda d: abs((d - expiry).days))
+            if alt_expiry != expiry:
                 alt_sym = occ_symbol(ticker, alt_expiry, is_call, strike)
                 alt_price = _premium_via_yfinance(alt_sym)
                 if alt_price and alt_price > 0:

@@ -678,8 +678,20 @@ async function refreshPulse() {
     }
   } catch (e) { console.warn('pulse refresh failed', e); }
 }
-refreshPulse();
-setInterval(refreshPulse, 5000);
+// 5s → 20s (council find 2026-06-11): the server quote cache is 20s, so
+// polling at 5s bought zero freshness — 3 of every 4 polls were pure waste.
+// And when the session is CLOSED, back off to 5 min: a tab left open
+// overnight was ~17,000 quote fetches against an unchanging bar.
+let _pulseClosed = false;
+async function _pulseTick() {
+  await refreshPulse();
+  try {
+    const sb = document.getElementById('session-badge');
+    _pulseClosed = sb && sb.className.includes('sess-closed');
+  } catch (e) {}
+  setTimeout(_pulseTick, _pulseClosed ? 5 * 60 * 1000 : 20000);
+}
+_pulseTick();
 
 // ---------- Per-ticker live header (only fires on a ticker page) ----------
 async function refreshHeaderQuote() {
@@ -711,7 +723,9 @@ async function refreshHeaderQuote() {
   } catch (e) { /* swallow */ }
 }
 refreshHeaderQuote();
-setInterval(refreshHeaderQuote, 5000);
+// 5s → 20s: matches the server-side quote cache TTL (see pulse comment);
+// off-hours backoff rides on _pulseClosed.
+setInterval(() => { if (!_pulseClosed) refreshHeaderQuote(); }, 20000);
 
 // ---------- Typeahead search ----------
 (function setupTypeahead() {

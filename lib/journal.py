@@ -258,9 +258,15 @@ def update_pending_journal_entries(client, max_entries: int = 30) -> dict:
             (poll_cutoff, max_entries),
         ).fetchall()
 
+        # Lock hygiene (council find 2026-06-11): the finalize UPDATE above
+        # opened a write transaction that the old code then held across up
+        # to 30 sequential Bullflow calls — a 10-60s write lock once per
+        # cycle, same sweep pathology fixed in paper_trader. Commit before
+        # each network call so the lock is only held for the ms-scale writes.
         for row in rows:
             stats["checked"] += 1
             try:
+                c.commit()
                 pk = client.peak_return(
                     sym=row["symbol"],
                     old_price=row["entry_premium"],
@@ -272,6 +278,10 @@ def update_pending_journal_entries(client, max_entries: int = 30) -> dict:
                     stats["updated"] += 1
             except Exception as e:
                 stats["errors"] += 1
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
                 log.debug("journal peak_return failed for %s: %s", row["symbol"], e)
 
     if stats["checked"] or stats["finalized"]:

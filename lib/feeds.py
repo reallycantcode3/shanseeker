@@ -64,19 +64,25 @@ def _check_insightsentry() -> dict:
 
 
 def _check_bullflow() -> dict:
+    """Bullflow health from the freshness of the collector's latest snapshot
+    — ZERO API calls. The old version burned a real netgex("SPY") every
+    2 min from the Flask process against the same 25 req/min key the
+    collector hot loop needs (council find 2026-06-11): the health check
+    was itself contributing to the 429s it existed to report."""
     try:
-        from .bullflow import Bullflow
-        b = Bullflow()
-        t0 = time.time()
-        raw = b.netgex("SPY")
-        n = len(getattr(raw, "strikes", []) or []) if raw else 0
-        if n > 0:
-            return {"status": "ok", "detail": f"{int((time.time() - t0) * 1000)}ms · {n} strikes"}
-        return {"status": "warn", "detail": "responded but no strikes"}
+        from .snapshots import connect
+        with connect() as c:
+            row = c.execute("SELECT MAX(captured_at) AS ts FROM snapshots").fetchone()
+        if not row or not row["ts"]:
+            return {"status": "warn", "detail": "no snapshots yet"}
+        age = time.time() - row["ts"]
+        if age < 180:
+            return {"status": "ok", "detail": f"snapshot {int(age)}s old"}
+        if age < 30 * 60:
+            return {"status": "warn", "detail": f"snapshot {int(age/60)}m old"}
+        return {"status": "warn", "detail": f"stale {int(age/3600)}h (off-hours?)"}
     except Exception as e:
-        msg = str(e)
-        st = "warn" if ("429" in msg or "rate" in msg.lower() or "quota" in msg.lower()) else "down"
-        return {"status": st, "detail": msg[:90]}
+        return {"status": "down", "detail": str(e)[:90]}
 
 
 def _check_anthropic() -> dict:

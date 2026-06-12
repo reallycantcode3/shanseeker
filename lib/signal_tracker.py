@@ -165,6 +165,12 @@ def update_tracking(max_rows: int = 60, quote_fn=None) -> dict:
             (now - MIN_POLL_GAP_SEC, max_rows),
         ).fetchall()
 
+        # Lock hygiene (council find 2026-06-11): the finalize UPDATE above
+        # opened a write transaction; the quote_fn network calls below used
+        # to run inside it, holding the write lock for the whole sweep —
+        # the same pathology fixed in paper_trader and journal. Commit
+        # before each network call so the lock is only held for writes.
+        c.commit()
         # Group unique tickers to minimize quote calls
         ticker_price: dict[str, Optional[float]] = {}
         for row in rows:
@@ -172,6 +178,7 @@ def update_tracking(max_rows: int = 60, quote_fn=None) -> dict:
             tk = row["ticker"]
             if tk not in ticker_price:
                 try:
+                    c.commit()   # release the write lock before network I/O
                     ticker_price[tk] = quote_fn(tk)
                 except Exception as e:
                     ticker_price[tk] = None

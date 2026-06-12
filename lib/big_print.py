@@ -137,7 +137,23 @@ def _process(alert) -> Optional[int]:
        (direction == "bearish" and strike >= spot):
         target = None
 
-    from .snapshots import log_pushed_alert_with_calibration
+    # NULL-target dedup guard (council find 2026-06-11): log_pushed_alert's
+    # tolerance dedup coalesces NULL targets to 0, so a wrong-side print
+    # (target=None) never dedupes against its right-side sibling from the
+    # same campaign. Enforce our own campaign-level dedup: one big_print
+    # alert per (ticker, direction) per DEDUP_HOURS regardless of target.
+    from .snapshots import connect, log_pushed_alert_with_calibration
+    with connect() as c:
+        dup = c.execute(
+            """SELECT id FROM alerts_log
+               WHERE ticker = ? AND setup_type = 'big_print' AND direction = ?
+               AND fired_at >= ? LIMIT 1""",
+            (ticker.upper(), direction, time.time() - DEDUP_HOURS * 3600),
+        ).fetchone()
+    if dup:
+        log.info("big print %s %s deduped against campaign alert #%d",
+                 ticker, direction, dup["id"])
+        return None
     sid = log_pushed_alert_with_calibration(
         ticker=ticker, setup_type="big_print", direction=direction,
         horizon=horizon, confidence=FIXED_CONFIDENCE,

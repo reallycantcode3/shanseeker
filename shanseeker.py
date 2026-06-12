@@ -84,6 +84,11 @@ SUPPRESS_FIRE_PAIRS: set[tuple[str, str]] = {
 ET = zoneinfo.ZoneInfo("America/New_York")
 log = logging.getLogger("mimir")
 
+# Displacement bars cache — ticker → (m15, hr1, fetched_at). See the cache
+# comment at the displacement fetch site.
+_DISP_BARS_CACHE: dict[str, tuple] = {}
+DISP_BARS_TTL_SEC = 300
+
 
 def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
                          chart_read=None, dynamics=None, recent_flow=None):
@@ -184,6 +189,17 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         elif s.direction == "bearish" and und_t1_dist > -cap * 0.5:
             und_t1_dist = -cap
         und_stop_dist = ((idea.stop_underlying or s.spot_price) - s.spot_price)
+        # STOP SIDE ENFORCEMENT (council find 2026-06-11): when the picker
+        # finds no stop level (stop_underlying=None → dist 0) or one on the
+        # wrong side, the premium stop landed AT entry — the first tick at/
+        # below entry booked an instant scratch "loss", and three of those
+        # tripped the cooldown + same-day-stopped gates. Wrong/missing stop →
+        # premium-space fallback at entry×0.55 (the documented hard-stop
+        # design), enforced below via the side check.
+        stop_invalid = (
+            (s.direction == "bullish" and und_stop_dist >= 0) or
+            (s.direction == "bearish" and und_stop_dist <= 0)
+        )
         if is_call:
             t1_premium = max(0.01, premium + und_t1_dist * delta_proxy)
             t2_premium = max(0.01, premium + (und_t1_dist * 2) * delta_proxy)
@@ -192,6 +208,8 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
             t1_premium = max(0.01, premium - und_t1_dist * delta_proxy)
             t2_premium = max(0.01, premium - (und_t1_dist * 2) * delta_proxy)
             stop_premium = max(0.01, premium - und_stop_dist * delta_proxy)
+        if stop_invalid or stop_premium >= premium:
+            stop_premium = max(0.01, premium * 0.55)
 
         # ── Gate evaluation (tag, don't short-circuit) ──
         # Two tag lists since data-collection mode (2026-06-10 PM):
@@ -852,15 +870,27 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             m5_bars = getattr(chart_read, "m5_bars", None)
             # chart_read doesn't expose m5_bars directly — refetch lightly
             # if we need to. Cheaper: pull 1H directly here.
-            cli = InsightSentryClient()
+            # BARS CACHE (council find 2026-06-11): this block was fetching
+            # two InsightSentry series per ticker per cycle, uncached —
+            # ~14,400 calls/day, the single largest quota burner in the
+            # system, refetching 5m data the chart analyzer had already
+            # pulled seconds earlier. 5-min TTL matches displacement's own
+            # resolution (a 15m structure doesn't change inside 5 minutes).
             from lib.config import is_symbol as _is_symbol
             sym = _is_symbol(ticker)
-            try:
-                m5_raw = cli.series(sym, bar_type="minute", bar_interval=5, extended=True)
-                m15 = resample_to_15m(m5_raw[-200:])    # ~200 5m = ~16 trading hrs
-                hr1 = cli.series(sym, bar_type="hour", bar_interval=1)[-80:]
-            except Exception:
-                m15, hr1 = [], []
+            _now = time.time()
+            cached = _DISP_BARS_CACHE.get(ticker)
+            if cached and (_now - cached[2]) < DISP_BARS_TTL_SEC:
+                m15, hr1 = cached[0], cached[1]
+            else:
+                cli = InsightSentryClient()
+                try:
+                    m5_raw = cli.series(sym, bar_type="minute", bar_interval=5, extended=True)
+                    m15 = resample_to_15m(m5_raw[-200:])    # ~200 5m = ~16 trading hrs
+                    hr1 = cli.series(sym, bar_type="hour", bar_interval=1)[-80:]
+                    _DISP_BARS_CACHE[ticker] = (m15, hr1, _now)
+                except Exception:
+                    m15, hr1 = [], []
             # CALIBRATION (added 2026-06-10): displacement fires previously
             # logged ev.score RAW — bypassing ticker/hour/gex-agreement/regime
             # offsets entirely. The _REGIME_OFFSETS trap cells for disp_retrace
@@ -1071,6 +1101,15 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                 key = (cd["setup_type"], cd["direction"], cd.get("target_strike"))
                 if key in fired_keys:
                     continue
+                # GATE PARITY (council find 2026-06-11): this fallback used to
+                # bypass both the hard-suppression list and the macro-event
+                # window — a suppressed flip_proximity bearish could confirm
+                # its way onto Discord, and fires could land mid-FOMC. Same
+                # gates as the main fire path apply here.
+                if (cd["setup_type"], cd["direction"]) in SUPPRESS_FIRE_PAIRS:
+                    continue
+                if macro_blocked:
+                    continue
                 entry = cd.get("current_spot") or cd.get("entry_spot_at_first_seen")
                 if not entry:
                     continue
@@ -1097,6 +1136,25 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     log.info("    FIRE-ON-CONFIRM %s [%s %s] conf=%s -> alert id=%d",
                              ticker, cd["setup_type"], cd["direction"],
                              cd.get("current_conf"), sid)
+                    # Shadow/auto-paper parity — these fires were previously
+                    # both ungated AND unmeasured (no shadow, no decision row).
+                    try:
+                        from types import SimpleNamespace as _SN
+                        _attempt_auto_paper(_SN(
+                            ticker=ticker, setup_type=cd["setup_type"],
+                            direction=cd["direction"],
+                            horizon=cd.get("horizon", "0dte"),
+                            confidence=int(cd.get("current_conf") or 0),
+                            target_strike=cd.get("target_strike"),
+                            spot_price=float(entry),
+                            thesis=f"{cd['setup_type']} (fire-on-confirm)",
+                            reasons=[], raw_confidence=cd.get("raw_conf"),
+                            calibration_note=cd.get("calibration_note") or "",
+                        ), analysis, sid, ticker, client,
+                            chart_read=chart_read, dynamics=dynamics,
+                            recent_flow=alerts)
+                    except Exception as _e:
+                        log.debug("    fire-on-confirm auto-paper failed: %s", _e)
         except Exception as e:
             log.debug("    fire-on-confirm fallback failed for %s: %s", ticker, e)
 
@@ -1224,7 +1282,12 @@ def run_one_cycle(client: Bullflow, tickers: list[str]) -> int:
     # we can refresh ~10 tickers per cycle. Use a short TTL (5min) so every fired
     # setup gets near-real-time Vanna data. The cache + TTL check ensures we
     # don't burn the budget on already-fresh entries.
-    VANNA_TTL_SEC = 5 * 60
+    # 5min → 30min (council find 2026-06-11): vanna posture is a 0-7 DTE
+    # positioning read consumed as a fire-time tag — 5min TTL was burning
+    # ~1,400 netvex calls/day (vs ~230 at 30min) from the same 25/min
+    # Bullflow budget the netgex hot loop needs. vanna_confluence.py's own
+    # documented design TTL is 1800s.
+    VANNA_TTL_SEC = 30 * 60
     VANNA_REFRESH_PER_CYCLE_CAP = 10
     try:
         from lib.vanna_confluence import refresh_vanna, get_vanna_posture

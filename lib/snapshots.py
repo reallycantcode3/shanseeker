@@ -619,15 +619,30 @@ def init_db(path: Path | None = None) -> None:
         _migrate_paper_positions(c)
 
 
+_INIT_DONE: set = set()
+
+
 @contextmanager
 def connect(path: Path | None = None) -> Iterator[sqlite3.Connection]:
     path = path if path is not None else DB_PATH
-    init_db(path)
+    # init once per path per process (council find 2026-06-11): running the
+    # full schema script + 5 migrations on EVERY connect doubled connection
+    # count and added ms of overhead to every operation, widening every
+    # contention window. Tests that monkeypatch DB_PATH still init correctly
+    # (new path → not in the set).
+    if path not in _INIT_DONE:
+        init_db(path)
+        _INIT_DONE.add(path)
     # timeout=10s: wait for a contended write instead of instantly raising
     # "database is locked". busy_timeout pragma reinforces it per-connection.
     conn = sqlite3.connect(path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=10000")
+    # WAL + synchronous=NORMAL: skip the per-commit fsync (FULL default) —
+    # durable at checkpoint, safe against app crash, only at risk on power
+    # loss. This system commits constantly; on Windows the per-commit
+    # FlushFileBuffers was a material slice of every write-lock hold.
+    conn.execute("PRAGMA synchronous=NORMAL")
     try:
         yield conn
         conn.commit()
@@ -1072,14 +1087,25 @@ def upsert_candidate(
             prev_fav = existing["confirm_fav_pct"] or 0.0
             prev_adv = existing["confirm_adv_pct"] or 0.0
             if (existing["confirm_anchor_spot"] is None
-                    and prev_state == "pending"
+                    and prev_state in ("pending", "confirmed", "rejected")
                     and (existing["max_conf_seen"] or 0) < CONFIRM_ANCHOR_CONF
                     and current_conf >= CONFIRM_ANCHOR_CONF):
+                # Council find 2026-06-11: requiring prev_state=='pending'
+                # here let a candidate that confirmed (or rejected) while
+                # still BELOW the fire bar carry that stale verdict across
+                # the bar — firing immediately on an hour-old confirmation,
+                # exactly what re-anchoring was built to prevent. Crossing
+                # the bar resets the whole confirmation experiment: fresh
+                # anchor, fresh excursions, state back to pending.
                 new_anchor = spot
                 anchor = spot
                 prev_fav, prev_adv = 0.0, 0.0
+                prev_state = "pending"
+                reanchored = True
+            else:
+                reanchored = False
             fav, adv, confirmable = _excursion_pct(direction, anchor, spot, target_strike)
-            first_touch = existing["confirm_first_touch"]
+            first_touch = None if reanchored else existing["confirm_first_touch"]
             confirmed_at = None
             if not confirmable:
                 state = "na"          # can't confirm directionally -> gate is a no-op
@@ -1557,6 +1583,9 @@ def update_pending_alerts(ticker: str, current_spot: float) -> int:
                  row["id"]),
             )
             count += 1
+            # commit per alert — the first UPDATE otherwise pins the write
+            # lock through every remaining alert's history recompute
+            c.commit()
     return count
 
 

@@ -230,8 +230,12 @@ def _account_snapshot() -> dict:
     """Return account + open-positions summary."""
     acct = get_or_init_account()
     with connect() as c:
+        # is_shadow=0: shadows never debited the balance, so counting their
+        # unrealized P&L into equity/return made the displayed account a
+        # fiction (council find 2026-06-11).
         open_rows = c.execute(
-            "SELECT * FROM paper_positions WHERE status IN ('open','partial_t1')"
+            """SELECT * FROM paper_positions WHERE status IN ('open','partial_t1')
+               AND COALESCE(is_shadow,0)=0"""
         ).fetchall()
         unrealized = sum((r["unrealized_pnl"] or 0) for r in open_rows)
     acct["open_positions"] = len(open_rows)
@@ -1009,6 +1013,9 @@ def _close_position_partial(c, row, fill_price: float, fill_kind: str, now: floa
                WHERE id = 1""",
             (proceeds, realized_increment, now),
         )
+    # Commit the position+account pair atomically and release the write lock
+    # BEFORE autolink opens its own connection (see _close_position_full).
+    c.commit()
     log.info("    paper%s: #%d partial fill @ %s $%.2f → +$%.2f realized",
              "(SHADOW)" if is_shadow else "", row["id"], fill_kind, fill_price,
              realized_increment)
@@ -1065,6 +1072,19 @@ def _close_position_full(c, row, fill_price: float, status: str, now: float) -> 
                WHERE id = 1""",
             (proceeds, realized_increment, 1 if win else 0, 0 if win else 1, now),
         )
+    # COMMIT THE PAIR ATOMICALLY, RIGHT HERE (council finds, 2026-06-11):
+    # 1. The positions UPDATE + account UPDATE must land together — leaving
+    #    them uncommitted risks a later error committing half (a close whose
+    #    proceeds never reached the balance = money vanishing from the ledger).
+    # 2. _autolink_alert_state below opens a NEW connection on this same
+    #    thread; with our transaction still holding the WAL write lock, that
+    #    inner write could never succeed — it stalled the full 10s
+    #    busy_timeout while blocking every other process, then failed
+    #    silently. Committing first releases the lock and makes the autolink
+    #    actually work for the first time.
+    c.commit()
+    # Stop asking Bullflow for this contract's peak once nothing holds it.
+    _PEAK_FAIL_COUNT.pop(row["symbol"], None)
     log.info("    paper%s: #%d CLOSED %s @ $%.2f → final realized $%.2f (win=%s)",
              "(SHADOW)" if is_shadow else "", row["id"], status, fill_price,
              realized_increment, win)
@@ -1429,6 +1449,17 @@ def update_open_positions(client) -> dict:
 
             except Exception as e:
                 stats["errors"] += 1
+                # ROLL BACK before continuing (council find 2026-06-11): an
+                # exception can land BETWEEN the positions UPDATE and the
+                # account UPDATE inside a close helper. Without this rollback,
+                # the next iteration's commit would permanently persist the
+                # half-applied pair — a position marked closed whose proceeds
+                # never reached the balance. Rollback discards any partial
+                # writes since the last (atomic, in-helper) commit.
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
                 # WARNING, not debug — a swallowed exception here means a live
                 # position went unmanaged this cycle. Two production bugs
                 # (client NameError, Row.get AttributeError) hid in this
