@@ -54,6 +54,16 @@
   .tn-ai-take { color:#7ee; font-size:10px; font-weight:700; }
   .tn-ai-skip { color:#e99; font-size:10px; font-weight:700; }
   .tn-thesis { color:#9aa; font-size:11px; margin-top:3px; }
+  /* BIG PRINT cards blink — the set-&-forget ones deserve the eye-pull */
+  @keyframes tn-bp-pulse {
+    0%, 100% { border-color:#c44; box-shadow: 0 0 12px rgba(255,80,80,.45); }
+    50%      { border-color:#5a2d2d; box-shadow: 0 0 2px rgba(255,80,80,.1); }
+  }
+  .tn-card.bigprint { animation: tn-bp-pulse 1.1s ease-in-out infinite; }
+  .tn-card.bigprint:hover { animation-play-state: paused; }
+  .tn-bp-badge { background:#c43030; color:#fff; border-radius:4px;
+                 padding:1px 7px; font-size:10px; font-weight:800;
+                 animation: tn-bp-pulse 1.1s ease-in-out infinite; }
 </style>
 
 <script>
@@ -77,10 +87,12 @@ async function refreshTradeNow() {
         : `<span class="tn-ai-skip">✗ AI ${t.ai.verdict}</span>`) : '';
       const tags = (t.tags || []).map(x => `<span class="tn-tag">${x}</span>`).join('');
       const prem = t.premium_now ? `$${t.premium_now.toFixed(2)} <span class="muted">${ageP}</span>` : '<span class="muted">no quote</span>';
-      return `<a class="tn-card ${t.direction}" href="/ticker/${t.ticker}">
+      const isBP = t.setup_type === 'big_print';
+      return `<a class="tn-card ${t.direction}${isBP ? ' bigprint' : ''}" href="/ticker/${t.ticker}">
         <div class="tn-row1">
           <span class="tn-buy">${t.action}</span>
           <span class="tn-contract">${t.ticker} ${t.strike} ${t.side === 'CALL' ? 'C' : 'P'}</span>
+          ${isBP ? '<span class="tn-bp-badge">🚨 SET &amp; FORGET</span>' : ''}
           <span class="tn-entry ${entryCls}">${t.entry_state}</span>
           <span class="tn-tier ${t.tier}" title="${t.tier_note}">${t.tier} ${t.confidence}</span>
           <span class="tn-time">${fired} ET · ${t.age_min}m ago</span>
