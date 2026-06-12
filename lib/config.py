@@ -242,12 +242,13 @@ def current_watchlist() -> list[str]:
 # For runtime-fresh access (per-request), call current_watchlist().
 ALL_TICKERS = current_watchlist()
 
-# Polling cadence — Bullflow raised netgex/netvex limit to 25 req/min (2026-06-03)
-# from the prior 1 req / 5 sec (12/min). At 2.5s/ticker we hit 24/min — leaves a
-# little headroom for the netvex confluence refresh + peak_return calls without
-# tripping the limit. With 15 tickers @ 2.5s = full cycle every ~38s (vs 80s+
-# before). Faster cycles = quicker confirm-gate confirmation = catch moves sooner.
-NETGEX_INTERVAL_SEC = 2.5
+# Polling cadence — Bullflow limit is 25 req/min on netgex/netvex. 2.5s/ticker
+# (24/min) left almost no headroom once the 20s position-management thread
+# (added 2026-06-10) started spending peakReturn calls from the same key —
+# result: 9 netgex 429s + 5 flow-stream connect 429s on 2026-06-11. At 3.0s
+# we run 20/min, leaving ~5/min for management + vanna. 18 tickers × 3.0s =
+# ~54s full cycle — still 2x faster than the original 110s.
+NETGEX_INTERVAL_SEC = 3.0
 SNAPSHOT_CYCLE_TARGET_SEC = 40  # full pass through 15 tickers every ~38s
 
 # Storage

@@ -132,6 +132,12 @@ FAST_STOP_FRACTION = 0.55            # 45% drawdown from entry → out
 STALE_QUOTE_FORCE_CLOSE_SEC = 300    # 5 min without a real quote → force-close
 _STALE_SINCE: dict[int, float] = {}  # position_id → first stale-cycle timestamp
 
+# Bullflow peakReturn only knows contracts from ITS flow universe — shadows
+# on names it never alerted (e.g. MSFT) 400 forever. Stop asking after this
+# many consecutive failures; the live-quote ratchet maintains the peak.
+PEAK_FAIL_GIVEUP = 5
+_PEAK_FAIL_COUNT: dict[str, int] = {}   # symbol → consecutive peak-fetch failures
+
 # ─── Runner mode (NEW 2026-06-08) ───
 # When peak hits T2, instead of hard-closing we switch to "runner" trail —
 # tighter factor (0.85) on the now-locked T2 gain, no time stop. This lets
@@ -1136,20 +1142,39 @@ def update_open_positions(client) -> dict:
         for row in rows:
             stats["checked"] += 1
             try:
+                # LOCK HYGIENE (2026-06-11): commit before this position's
+                # network fetches. Without this, the first write of the sweep
+                # opened a transaction that stayed live through every
+                # subsequent position's multi-second API calls — a 20-60s
+                # write lock every 20s that produced ~100 "database is
+                # locked" failures across collector + flow_stream today.
+                # Committing per-iteration shrinks lock-held time to the
+                # millisecond write bursts.
+                c.commit()
                 # ── 1. Peak (Bullflow) — outage-safe ──
                 # A failed peak fetch used to `continue`, skipping ALL risk
                 # checks for the position that cycle. Now we fall back to the
                 # stored peak (floored at entry) and keep managing.
-                try:
-                    pk = client.peak_return(
-                        sym=row["symbol"], old_price=row["entry_premium"],
-                        trade_timestamp=row["opened_at"],
-                    )
-                    fetched_peak = float(pk.get("peakPriceSinceTimestamp") or 0)
-                except Exception as _pe:
-                    log.warning("    paper: #%d peak fetch failed (%s) — using stored peak",
-                                row["id"], _pe)
-                    fetched_peak = 0.0
+                # Contracts Bullflow's peakReturn doesn't know return 400
+                # forever (e.g. MSFT shadows it never saw in flow) — after a
+                # few consecutive failures stop asking; the current-quote
+                # ratchet below keeps the peak honest.
+                fetched_peak = 0.0
+                if _PEAK_FAIL_COUNT.get(row["symbol"], 0) < PEAK_FAIL_GIVEUP:
+                    try:
+                        pk = client.peak_return(
+                            sym=row["symbol"], old_price=row["entry_premium"],
+                            trade_timestamp=row["opened_at"],
+                        )
+                        fetched_peak = float(pk.get("peakPriceSinceTimestamp") or 0)
+                        _PEAK_FAIL_COUNT.pop(row["symbol"], None)
+                    except Exception as _pe:
+                        n_fail = _PEAK_FAIL_COUNT.get(row["symbol"], 0) + 1
+                        _PEAK_FAIL_COUNT[row["symbol"]] = n_fail
+                        (log.warning if n_fail <= 2 else log.debug)(
+                            "    paper: #%d peak fetch failed ×%d (%s)%s",
+                            row["id"], n_fail, _pe,
+                            " — giving up, using quote ratchet" if n_fail >= PEAK_FAIL_GIVEUP else "")
                 peak = max(fetched_peak, float(row["peak_premium"] or 0),
                            float(row["entry_premium"] or 0))
 
@@ -1188,6 +1213,12 @@ def update_open_positions(client) -> dict:
                                     row["id"], row["underlying"], int(stale_for), src)
                     continue
                 _STALE_SINCE.pop(row["id"], None)
+
+                # Fold the live quote into the peak ratchet — without this,
+                # a position whose Bullflow peak feed is dead (400s) keeps
+                # peak frozen at entry, so T1 partials and the trailing stop
+                # can NEVER arm for it.
+                peak = max(peak, current)
 
                 # ── 3. Ratchet peak + mark-to-market at CURRENT ──
                 _update_unrealized(c, row, peak, now, mark=current)
