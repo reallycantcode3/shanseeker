@@ -38,15 +38,18 @@ log = logging.getLogger("big_print")
 # silent (only 750 lots — expensive contract — and the original rule
 # required premium AND lots). Two ways in, mirroring how size actually
 # expresses conviction:
-#   DOLLAR path — a print this big is a big print, period. Catches the
-#                 expensive-contract whales the lots rule missed.
-#   LOTS path   — broad positioning in cheap contracts; the "fast-money
-#                 campaign" shape (1,000+ lots at moderate premium).
-# Full-day replay of today's stream: 5 qualifiers (vs 3 under the old rule,
-# which also missed the day's BIGGEST print).
-MIN_PREMIUM_SOLO = 1_500_000    # dollar path: qualifies regardless of lots
-MIN_PREMIUM = 400_000           # lots path: premium floor...
-MIN_LOTS = 1_000                # ...with broad size
+#   DOLLARS, NOT LOTS, are the quality signal (40-print follow-play study,
+#   2026-06-16): >=$1M-premium prints' ATM follow-play held +33% while
+#   >=2000-lot prints held -28%. Lots is ANTI-predictive — the huge-lot
+#   prints are cheap OTM "campaigns" that expire worthless; the expensive,
+#   fewer-lot prints (deep-ITM, real positioning) hold value. So:
+#   WHALE tier  — >=$1M premium: the quality print, qualifies on its own.
+#   CAMPAIGN tier — >=$600k AND >=1000 lots: broad institutional positioning,
+#                   lower follow-play quality, kept for measurement.
+# The old pure-high-lots-low-dollar path is RETIRED (it admitted the trash).
+WHALE_PREMIUM = 1_000_000       # >=$1M = WHALE tier (the +33% follow-play bucket)
+CAMPAIGN_PREMIUM = 600_000      # campaign floor (raised from $400k — <$1M held -19%)
+CAMPAIGN_LOTS = 1_000
 FIXED_CONFIDENCE = 88           # tracked + visible, below the 95 auto-paper bar
 DEDUP_HOURS = 4.0
 
@@ -90,10 +93,11 @@ def _process(alert) -> Optional[int]:
     if fill <= 0:
         return None
     lots = premium / (fill * 100)
-    dollar_path = premium >= MIN_PREMIUM_SOLO
-    lots_path = premium >= MIN_PREMIUM and lots >= MIN_LOTS
-    if not (dollar_path or lots_path):
+    is_whale = premium >= WHALE_PREMIUM
+    is_campaign = premium >= CAMPAIGN_PREMIUM and lots >= CAMPAIGN_LOTS
+    if not (is_whale or is_campaign):
         return None
+    print_tier = "WHALE" if is_whale else "CAMPAIGN"
     if not _rth_now():
         return None
 
@@ -116,14 +120,18 @@ def _process(alert) -> Optional[int]:
     if not spot:
         return None
 
-    thesis = (f"BIG PRINT: {lots:,.0f} lots {ticker} {strike:g}"
+    thesis = (f"BIG PRINT [{print_tier}]: {lots:,.0f} lots {ticker} {strike:g}"
               f"{'C' if is_call else 'P'} {expiry} (${premium/1e6:.2f}M, "
               f"{dte}DTE {klass}) — assuming BOUGHT → {direction} "
-              f"(side is inferred, not known)")
+              f"(side inferred; MANAGE the follow-play, don't hold to expiry)")
     reasons = [
-        f"single print ${premium/1e6:.2f}M ≥ ${MIN_PREMIUM/1e6:.1f}M floor",
-        f"{lots:,.0f} lots ≥ {MIN_LOTS:,} floor (fill ${fill:.2f})",
+        f"{print_tier}: ${premium/1e6:.2f}M premium "
+        f"({'≥$1M whale' if is_whale else '≥$600k campaign'})",
+        f"{lots:,.0f} lots (fill ${fill:.2f}) — note: $ is the quality signal, "
+        f"not lots",
         f"{dte}DTE = {klass}",
+        "SET & MANAGE: follow-play study shows held-to-expiry surrenders ~82% "
+        "of peak; sell the move",
         "direction assumes the print was bought — unverified",
     ]
 

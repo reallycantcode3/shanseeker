@@ -149,6 +149,16 @@ def build_tickets(window_min: int = TICKET_WINDOW_MIN, limit: int = 8) -> list[d
             premium_age = (now - (r["option_premium_last_checked"] or r["fired_at"])) / 60
             tier, tier_note = _tier(int(r["confidence"] or 0))
 
+            # Follow-play P&L: peak (what management captures) vs now (what
+            # "forgetting" leaves). The 40-print study found held-to-now
+            # surrenders ~82% of peak — so surface both on the card.
+            entry_prem = r["option_premium_at_fire"]
+            peak_prem = r["option_premium_peak"]
+            play_now_pct = (((premium_now - entry_prem) / entry_prem * 100)
+                            if entry_prem and premium_now else None)
+            play_peak_pct = (((peak_prem - entry_prem) / entry_prem * 100)
+                             if entry_prem and peak_prem else None)
+
             tags = []
             st_tag = _SETUP_TAG.get(r["setup_type"])
             if st_tag:
@@ -171,6 +181,8 @@ def build_tickets(window_min: int = TICKET_WINDOW_MIN, limit: int = 8) -> list[d
                 "premium_now": premium_now,
                 "premium_age_min": round(premium_age, 1),
                 "premium_source": r["option_premium_source"],
+                "play_now_pct": round(play_now_pct) if play_now_pct is not None else None,
+                "play_peak_pct": round(play_peak_pct) if play_peak_pct is not None else None,
                 "entry_state": entry_state,
                 "tier": tier,
                 "tier_note": tier_note,

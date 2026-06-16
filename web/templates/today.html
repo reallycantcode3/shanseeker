@@ -92,13 +92,14 @@ async function refreshTradeNow() {
         <div class="tn-row1">
           <span class="tn-buy">${t.action}</span>
           <span class="tn-contract">${t.ticker} ${t.strike} ${t.side === 'CALL' ? 'C' : 'P'}</span>
-          ${isBP ? '<span class="tn-bp-badge">🚨 SET &amp; FORGET</span>' : ''}
+          ${isBP ? '<span class="tn-bp-badge" title="Institutional-size print. Follow-play study: held to expiry surrenders ~82% of peak — MANAGE it, sell the move.">🚨 SET &amp; MANAGE</span>' : ''}
           <span class="tn-entry ${entryCls}">${t.entry_state}</span>
           <span class="tn-tier ${t.tier}" title="${t.tier_note}">${t.tier} ${t.confidence}</span>
           <span class="tn-time">${fired} ET · ${t.age_min}m ago</span>
         </div>
         <div class="tn-row2">
           <span class="tn-prem">${prem}</span>
+          ${(isBP && t.play_peak_pct != null) ? `<span class="muted" style="font-size:10px;" title="Follow-play option P&L since the print. Peak = what active management captures; now = what holding leaves.">play peak <b style="color:#3fbd7f">${t.play_peak_pct>0?'+':''}${t.play_peak_pct}%</b> · now <b style="color:${t.play_now_pct>=0?'#3fbd7f':'#bd5040'}">${t.play_now_pct>0?'+':''}${t.play_now_pct}%</b></span>` : ''}
           ${tags} ${ai}
           <span class="muted" style="font-size:10px;">tgt ${t.target ? '$'+t.target.toFixed(2) : '—'} · stop $${t.stop_underlying.toFixed(2)}</span>
         </div>
