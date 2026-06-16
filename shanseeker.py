@@ -797,9 +797,14 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     _expiry = nearest_listed_expiry(
                         s.ticker, next_friday_at_or_after(date.today() + timedelta(days=2)))
                 else:
+                    # TradeIdea has no `ideal_dte` (that's on the swing picker's
+                    # idea type) — it carries `horizon` only. A non-0dte/weekly
+                    # setup is a swing; default to ~21 DTE. (Bug 2026-06-15:
+                    # AttributeError here silently skipped the premium stamp
+                    # for every swing-horizon fire.)
                     _expiry = nearest_listed_expiry(
                         s.ticker,
-                        next_friday_at_or_after(date.today() + timedelta(days=idea.ideal_dte or 21)))
+                        next_friday_at_or_after(date.today() + timedelta(days=21)))
                 _sym = occ_symbol(s.ticker, _expiry, _is_call, idea.suggested_strike)
                 _premium, _src = current_option_premium_with_source(
                     client, _sym,
