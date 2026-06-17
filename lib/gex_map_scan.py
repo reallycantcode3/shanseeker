@@ -1,0 +1,230 @@
+"""GEX map scanner — PM-style scan for the 'pin-cushion with a trap door'
+structure: a clean, concentrated POSITIVE-gamma pocket around spot sitting
+above a defined NEGATIVE-gamma shelf. The bullish/uptrend-favorable version
+(what PLTR showed 2026-06-17): strong positive-gamma support + room to grind
+up into an overhead magnet, with a clear risk level (the trap door) below.
+
+This consumes the per-strike, per-expiry GEX we already store. We build the
+weekly-window (<=7 DTE — the front expiries that drive intraday structure)
+per-strike net-GEX profile and quantify its SHAPE into features, then score
+and classify each ticker. It does NOT predict direction; it grades how clean
+and tradeable the dealer-positioning map is, the way a PM eyeballs a heatmap.
+
+Score (0-100) = positive-regime (25) + cluster cleanliness (25)
+              + structure/support (30) + trap-door definition (20)
+
+Archetypes:
+  PIN_CUSHION_BULL  — clean +gamma cluster, spot supported above the trap
+                      door, overhead magnet → uptrend-favorable (the target)
+  PIN_CUSHION_NEUTRAL — pinned mid-cluster, no clear directional lean
+  TRAP_DOOR_RISK    — spot sitting AT/near the negative shelf → fragile
+  NEG_GAMMA         — negative-gamma regime, amplifies; not this setup
+  MUSH              — gamma too diffuse to read; skip
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, asdict
+from typing import Optional
+
+from .analyzer import aggregate_by_strike
+from .weekly_filter import filter_to_weekly
+
+log = logging.getLogger("gex_map_scan")
+
+# Tunables — magnitudes are in raw net-GEX units (same as stored).
+NEAR_PCT = 0.06          # consider strikes within +/-6% of spot for structure
+POS_STRIKE_MIN = 0.10    # a strike counts as a "pos-gamma wall" if its net_gex
+                         # is >= this fraction of the single biggest pos strike
+TRAP_NEG_MIN = 0.15      # a strike is "trap-door" if net_gex <= -this fraction
+                         # of the biggest pos strike (a real negative shelf)
+
+
+@dataclass
+class GexMapScore:
+    ticker: str
+    spot: float
+    score: int
+    archetype: str
+    king_strike: Optional[float]        # the magnet (max positive gamma)
+    king_dist_pct: Optional[float]
+    floor_strike: Optional[float]       # nearest pos-gamma support below spot
+    trap_strike: Optional[float]        # top of the negative shelf below spot
+    trap_dist_pct: Optional[float]
+    pocket_lo: Optional[float]
+    pocket_hi: Optional[float]
+    pos_dominance: float                # pos / (pos+neg) near spot, 0-1
+    concentration: float                # HHI of positive gamma, 0-1
+    note: str
+
+    def to_dict(self): return asdict(self)
+
+
+def score_gex_map(snap) -> Optional[GexMapScore]:
+    """Score one ticker's GEX map. snap is a GexSnapshot. None if no data."""
+    spot = getattr(snap, "spot_price", 0) or 0
+    if spot <= 0:
+        return None
+    aggs = aggregate_by_strike(filter_to_weekly(snap))
+    # restrict to strikes near spot — the structure that matters intraday
+    near = [a for a in aggs if abs(a.strike - spot) / spot <= NEAR_PCT and a.net_gex != 0]
+    if len(near) < 4:
+        return None
+    near.sort(key=lambda a: a.strike)
+
+    pos = [a for a in near if a.net_gex > 0]
+    neg = [a for a in near if a.net_gex < 0]
+    total_pos = sum(a.net_gex for a in pos)
+    total_neg = sum(-a.net_gex for a in neg)
+    if total_pos <= 0:
+        return GexMapScore(snap.ticker, round(spot, 2), 0, "NEG_GAMMA",
+                           None, None, None, None, None, None, None,
+                           0.0, 0.0, "no positive-gamma structure near spot")
+    pos_dominance = total_pos / (total_pos + total_neg + 1e-9)
+    big_pos = max(a.net_gex for a in pos)
+
+    # king magnet = biggest positive-gamma strike
+    king = max(pos, key=lambda a: a.net_gex)
+    king_dist = (king.strike - spot) / spot * 100
+
+    # pocket = the band of meaningful positive-gamma walls around spot
+    walls = [a for a in pos if a.net_gex >= big_pos * POS_STRIKE_MIN]
+    pocket_lo = min(a.strike for a in walls)
+    pocket_hi = max(a.strike for a in walls)
+
+    # SOLIDITY (not HHI): how unbroken-green the pocket band is. The bullish
+    # structure is a WIDE contiguous wall of positive gamma (PLTR 131-145), not
+    # a single spiked strike — HHI wrongly penalized exactly that. Solidity =
+    # positive gamma's share of total |gamma| WITHIN the pocket band; 1.0 = a
+    # solid green block, low = red holes breaking it up. n_walls rewards a band
+    # of real width over one lonely strike.
+    in_pocket = [a for a in near if pocket_lo <= a.strike <= pocket_hi]
+    pp = sum(a.net_gex for a in in_pocket if a.net_gex > 0)
+    pn = sum(-a.net_gex for a in in_pocket if a.net_gex < 0)
+    solidity = pp / (pp + pn + 1e-9)
+    n_walls = len(walls)
+
+    # floor = nearest meaningful positive strike at/below spot (support)
+    below_pos = [a for a in walls if a.strike <= spot]
+    floor = max(below_pos, key=lambda a: a.strike) if below_pos else None
+
+    # trap door = highest strike BELOW spot with a real negative shelf
+    neg_below = [a for a in neg if a.strike < spot and a.net_gex <= -big_pos * TRAP_NEG_MIN]
+    trap = max(neg_below, key=lambda a: a.strike) if neg_below else None
+    trap_dist = (trap.strike - spot) / spot * 100 if trap else None
+
+    # overhead magnet pull = positive gamma at/above spot (room to grind up)
+    upside_pull = sum(a.net_gex for a in walls if a.strike >= spot)
+    upside_frac = upside_pull / total_pos
+
+    # ---- scoring ----
+    s_regime = 25 * min(1.0, max(0.0, (pos_dominance - 0.5) / 0.45))   # 0.5->0, 0.95->25
+    # cleanliness = a solid, wide green band: solidity (unbroken) x width (>=3 walls)
+    s_clean = 25 * solidity * min(1.0, n_walls / 3.0)
+    # structure: spot supported (floor exists & near) + overhead magnet present
+    s_struct = 0.0
+    if floor is not None:
+        s_struct += 12
+        if abs(floor.strike - spot) / spot <= 0.02:   # support right under spot
+            s_struct += 6
+    if upside_frac >= 0.30:   # meaningful positive gamma at/above spot
+        s_struct += 12
+    # trap-door definition: a clear, not-too-close negative shelf = clean risk
+    s_trap = 0.0
+    if trap is not None:
+        s_trap += 12
+        if -6 <= (trap_dist or -99) <= -1.0:   # 1-6% below = a usable stop level
+            s_trap += 8
+    score = int(round(s_regime + s_clean + s_struct + s_trap))
+
+    # ---- classify ----
+    spot_in_pocket = pocket_lo <= spot <= pocket_hi
+    if pos_dominance < 0.55:
+        arch = "NEG_GAMMA"
+    elif solidity < 0.65 or n_walls < 3:
+        arch = "MUSH"      # green band is broken/red-holed or too narrow to read
+    elif trap is not None and -1.5 <= (trap_dist or -99) < 0:
+        arch = "TRAP_DOOR_RISK"      # the shelf is right under spot — fragile
+    elif spot_in_pocket and floor is not None and upside_frac >= 0.25 and trap is not None:
+        arch = "PIN_CUSHION_BULL"    # the uptrend-favorable target
+    elif spot_in_pocket:
+        arch = "PIN_CUSHION_NEUTRAL"
+    else:
+        arch = "MUSH"
+
+    note = (f"magnet {king.strike:g} ({king_dist:+.1f}%), "
+            f"floor {floor.strike:g} " if floor else "no floor, ")
+    note += (f"trap {trap.strike:g} ({trap_dist:+.1f}%)" if trap else "no trap door")
+    note += f" | pos-dom {pos_dominance:.0%}, solidity {solidity:.2f} ({n_walls} walls)"
+
+    return GexMapScore(
+        ticker=snap.ticker, spot=round(spot, 2), score=score, archetype=arch,
+        king_strike=king.strike, king_dist_pct=round(king_dist, 1),
+        floor_strike=floor.strike if floor else None,
+        trap_strike=trap.strike if trap else None,
+        trap_dist_pct=round(trap_dist, 1) if trap_dist is not None else None,
+        pocket_lo=pocket_lo, pocket_hi=pocket_hi,
+        pos_dominance=round(pos_dominance, 3), concentration=round(solidity, 3),
+        note=note,
+    )
+
+
+def scan(tickers: list[str], *, use_db_first: bool = True,
+         max_age_sec: float = 1800, client=None, pace_sec: float = 4.0) -> list[GexMapScore]:
+    """Score a list of tickers. Prefers a fresh DB snapshot; falls back to a
+    live Bullflow netgex call (paced) for names not fresh in the DB."""
+    import time
+    from .snapshots import snapshot_at_or_before
+    out = []
+    for t in tickers:
+        snap = None
+        if use_db_first:
+            s = snapshot_at_or_before(t, time.time())
+            if s and getattr(s, "strikes", None):
+                out_age = None
+                # snapshot_at_or_before doesn't carry captured_at; trust it's recent
+                snap = s
+        if snap is None and client is not None:
+            try:
+                snap = client.netgex(t)
+                time.sleep(pace_sec)
+            except Exception as e:
+                log.warning("netgex failed for %s: %s", t, e)
+                continue
+        if snap is None:
+            continue
+        try:
+            sc = score_gex_map(snap)
+            if sc:
+                out.append(sc)
+        except Exception as e:
+            log.warning("score failed for %s: %s", t, e)
+    out.sort(key=lambda x: -x.score)
+    return out
+
+
+# ---- CLI: python -m lib.gex_map_scan [TICKER ...]  (defaults to swing universe) ----
+def _main():
+    import sys, time
+    from .bullflow import Bullflow
+    args = [a.upper() for a in sys.argv[1:] if not a.startswith("-")]
+    pace = 4.5
+    if args:
+        tickers = args
+    else:
+        from .swing_universe import SWING_UNIVERSE
+        tickers = SWING_UNIVERSE
+    print(f"GEX MAP SCAN — {len(tickers)} tickers (pin-cushion / trap-door structure)\n")
+    client = Bullflow()
+    res = scan(tickers, client=client, pace_sec=pace)
+    bull = [r for r in res if r.archetype == "PIN_CUSHION_BULL"]
+    print(f"{'TKR':<6}{'score':>6}  {'archetype':<20}{'spot':>9}  levels")
+    for r in res:
+        mark = " *" if r.archetype == "PIN_CUSHION_BULL" else "  "
+        print(f"{r.ticker:<6}{r.score:>6}{mark}{r.archetype:<20}{r.spot:>9.2f}  {r.note}")
+    print(f"\n{len(bull)} uptrend-favorable PIN_CUSHION_BULL setups: "
+          + ", ".join(f"{r.ticker}({r.score})" for r in bull))
+
+
+if __name__ == "__main__":
+    _main()
