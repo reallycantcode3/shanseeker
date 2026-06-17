@@ -54,8 +54,9 @@ class GexMapScore:
     pocket_lo: Optional[float]
     pocket_hi: Optional[float]
     pos_dominance: float                # pos / (pos+neg) near spot, 0-1
-    concentration: float                # HHI of positive gamma, 0-1
+    concentration: float                # band solidity, 0-1
     note: str
+    playbook: str = ""                  # how to trade this archetype (fade vs go-with)
 
     def to_dict(self): return asdict(self)
 
@@ -77,9 +78,10 @@ def score_gex_map(snap) -> Optional[GexMapScore]:
     total_pos = sum(a.net_gex for a in pos)
     total_neg = sum(-a.net_gex for a in neg)
     if total_pos <= 0:
-        return GexMapScore(snap.ticker, round(spot, 2), 0, "NEG_GAMMA",
+        return GexMapScore(snap.ticker, round(spot, 2), 0, "NEG_VOLATILE",
                            None, None, None, None, None, None, None,
-                           0.0, 0.0, "no positive-gamma structure near spot")
+                           0.0, 0.0, "pure negative gamma near spot",
+                           playbook="full negative gamma — pure expansion regime; go-with displacement, never fade")
     pos_dominance = total_pos / (total_pos + total_neg + 1e-9)
     big_pos = max(a.net_gex for a in pos)
 
@@ -138,19 +140,36 @@ def score_gex_map(snap) -> Optional[GexMapScore]:
     score = int(round(s_regime + s_clean + s_struct + s_trap))
 
     # ---- classify ----
+    # Two regime families, each with its own valid setups — negative gamma is
+    # NOT "skip", it's the GO-WITH / momentum regime (dealers amplify) vs
+    # positive gamma's FADE / pin regime (dealers dampen).
     spot_in_pocket = pocket_lo <= spot <= pocket_hi
-    if pos_dominance < 0.55:
-        arch = "NEG_GAMMA"
-    elif solidity < 0.65 or n_walls < 3:
-        arch = "MUSH"      # green band is broken/red-holed or too narrow to read
-    elif trap is not None and -1.5 <= (trap_dist or -99) < 0:
-        arch = "TRAP_DOOR_RISK"      # the shelf is right under spot — fragile
-    elif spot_in_pocket and floor is not None and upside_frac >= 0.25 and trap is not None:
-        arch = "PIN_CUSHION_BULL"    # the uptrend-favorable target
-    elif spot_in_pocket:
-        arch = "PIN_CUSHION_NEUTRAL"
+    # where does the negative gamma sit relative to spot? (drives the neg play)
+    neg_above = sum(-a.net_gex for a in neg if a.strike > spot)
+    neg_below = sum(-a.net_gex for a in neg if a.strike < spot)
+
+    if pos_dominance >= 0.55:
+        # POSITIVE-GAMMA family — fade/pin
+        if solidity < 0.65 or n_walls < 3:
+            arch, playbook = "MUSH", "structure too diffuse to read — skip"
+        elif trap is not None and -1.5 <= (trap_dist or -99) < 0:
+            arch, playbook = "TRAP_DOOR_RISK", "shelf right under spot — fragile; only long on a confirmed hold"
+        elif spot_in_pocket and floor is not None and upside_frac >= 0.25 and trap is not None:
+            arch, playbook = "PIN_CUSHION_BULL", "uptrend-favorable: supported, grind up into the magnet; trap door = stop"
+        elif spot_in_pocket:
+            arch, playbook = "PIN_CUSHION_NEUTRAL", "pinned/mean-revert: fade the edges toward the magnet"
+        else:
+            arch, playbook = "MUSH", "no clean structure around spot — skip"
     else:
-        arch = "MUSH"
+        # NEGATIVE-GAMMA family — go-with/momentum (dealers amplify the move)
+        if pos_dominance >= 0.45:
+            arch, playbook = "VOLATILE", "balanced/transition regime — moves can whip both ways; trade the break, not the middle"
+        elif neg_above >= neg_below * 1.3:
+            arch, playbook = "SQUEEZE_RAMP", "bullish go-with: dealers short gamma above — rallies ACCELERATE; chase strength, don't fade"
+        elif neg_below >= neg_above * 1.3:
+            arch, playbook = "AIR_POCKET", "bearish go-with: dealers short gamma below — breakdowns ACCELERATE; momentum-short, don't catch the knife"
+        else:
+            arch, playbook = "NEG_VOLATILE", "negative gamma both sides — expansion regime; trade displacement through levels either way"
 
     note = (f"magnet {king.strike:g} ({king_dist:+.1f}%), "
             f"floor {floor.strike:g} " if floor else "no floor, ")
@@ -165,8 +184,32 @@ def score_gex_map(snap) -> Optional[GexMapScore]:
         trap_dist_pct=round(trap_dist, 1) if trap_dist is not None else None,
         pocket_lo=pocket_lo, pocket_hi=pocket_hi,
         pos_dominance=round(pos_dominance, 3), concentration=round(solidity, 3),
-        note=note,
+        note=note, playbook=playbook,
     )
+
+
+def heatmap_grid(snap, n_expiries: int = 3, n_strikes: int = 13) -> Optional[dict]:
+    """Build the strike x expiry net-GEX grid behind the heatmap view — the
+    nearest `n_expiries` expirations x the `n_strikes` strikes around spot.
+    Returns {spot, expiries:[...], strikes:[...desc...], cells:{strike:{exp:netM}}}."""
+    spot = getattr(snap, "spot_price", 0) or 0
+    strikes_raw = getattr(snap, "strikes", None)
+    if spot <= 0 or not strikes_raw:
+        return None
+    rows = [s if isinstance(s, dict) else {"expiration": s.expiration,
+            "strike": s.strike, "net_gex": s.net_gex} for s in strikes_raw]
+    exps = sorted({str(r["expiration"]) for r in rows})[:n_expiries]
+    # strikes closest to spot, then sorted descending (high at top, like the screenshot)
+    all_strikes = sorted({float(r["strike"]) for r in rows})
+    near = sorted(all_strikes, key=lambda k: abs(k - spot))[:n_strikes]
+    near_sorted = sorted(near, reverse=True)
+    cells: dict = {}
+    for r in rows:
+        k = float(r["strike"]); e = str(r["expiration"])
+        if k in near and e in exps:
+            cells.setdefault(k, {})[e] = round((r.get("net_gex") or 0) / 1e6, 2)  # $M
+    return {"ticker": snap.ticker, "spot": round(spot, 2),
+            "expiries": exps, "strikes": near_sorted, "cells": cells}
 
 
 def scan(tickers: list[str], *, use_db_first: bool = True,

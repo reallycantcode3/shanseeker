@@ -937,6 +937,46 @@ def today_page():
     )
 
 
+@app.route("/scan")
+def gex_scan_page():
+    """GEX map scanner — PM-style structural scan with heatmap grids."""
+    return render_template("scan.html")
+
+
+@app.route("/api/gex-scan")
+def api_gex_scan():
+    """Score the watchlist's GEX-map structure + return heatmap grids. Scans
+    DB-fresh snapshots only (instant, no API hit). ?universe=1 paces a live
+    netgex sweep of the full swing universe (slow — runs best after hours)."""
+    from lib.gex_map_scan import scan, heatmap_grid
+    from lib.config import current_watchlist
+    import time as _t
+    universe = request.args.get("universe") == "1"
+    if universe:
+        from lib.swing_universe import SWING_UNIVERSE
+        tickers = SWING_UNIVERSE
+        client = Bullflow()
+    else:
+        tickers = current_watchlist()
+        client = None
+    try:
+        scored = scan(tickers, client=client, pace_sec=4.5)
+    except Exception as e:
+        app.logger.warning("gex-scan failed: %s", e)
+        return jsonify({"scored": [], "error": str(e)})
+    # attach a heatmap grid per ticker from the latest DB snapshot
+    out = []
+    for s in scored:
+        d = s.to_dict()
+        try:
+            snap = snapshot_at_or_before(s.ticker, _t.time())
+            d["grid"] = heatmap_grid(snap) if snap else None
+        except Exception:
+            d["grid"] = None
+        out.append(d)
+    return jsonify({"scored": out, "universe": universe, "ts": _t.time()})
+
+
 @app.route("/api/gex-flow/<ticker>")
 def api_gex_flow(ticker):
     """Intraday GEX trajectory + rule-based likely-move read for one ticker.

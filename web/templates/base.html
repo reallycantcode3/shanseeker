@@ -29,6 +29,7 @@
     <a href="{{ url_for('premarket_page') }}" class="{% if request.endpoint == 'premarket_page' %}active{% endif %}">Premarket</a>
     <a href="{{ url_for('paper_page') }}" class="{% if request.endpoint == 'paper_page' %}active{% endif %}">Paper</a>
     <a href="{{ url_for('swing_page') }}" class="{% if request.endpoint == 'swing_page' %}active{% endif %}">Swing</a>
+    <a href="{{ url_for('gex_scan_page') }}" class="{% if request.endpoint == 'gex_scan_page' %}active{% endif %}">🗺 GEX Scan</a>
     <a href="{{ url_for('tickers_page') }}" class="{% if request.endpoint == 'tickers_page' %}active{% endif %}">📋 Tickers</a>
 
     {# MISC dropdown — diagnostic + reference pages, available but out of the way. #}
