@@ -59,10 +59,22 @@ log = logging.getLogger("paper")
 STARTING_BALANCE = 1000.0
 MIN_BALANCE_TO_TRADE = 100.0
 MAX_CONCURRENT_POSITIONS = 3
-# Flat cap (2026-06-08): replaced "30% of balance" with an absolute ceiling.
-# A real options trader sizes by ticket price, not by current bankroll —
-# a $400 contract is too rich whether the account is $1K or $10K.
-MAX_ENTRY_DOLLARS = 300.0         # single contract cost (premium × 100) must be ≤ this
+# SURVIVAL SIZE CAP (council blueprint, 2026-06-16, ranked action #1 — the only
+# sample-independent, edge-independent change). The real ledger lost 11 of 13
+# trades and shadows showed single positions hitting ~60% of book; at a ~42%
+# base win rate that sizing is ruin regardless of any edge. Cap every position
+# at <=10% of CURRENT book, with the old $300 as an additional absolute ceiling
+# (the more conservative of the two binds). On a $1000 book the 10% rule binds
+# at $100 — restrictive by design: a trade too big to size at <=10% is a trade
+# this account shouldn't take. See _entry_cap().
+MAX_ENTRY_PCT = 0.10              # max single-position cost as fraction of book
+MAX_ENTRY_DOLLARS = 300.0         # absolute ceiling (min(book*pct, this) wins)
+
+
+def _entry_cap(balance: float) -> float:
+    """Max single-position dollar cost: the more conservative of 10%-of-book
+    and the absolute $300 ceiling."""
+    return min(balance * MAX_ENTRY_PCT, MAX_ENTRY_DOLLARS)
 
 # Sizing tiers (% of current balance)
 SIZE_ULTRA = 0.15
@@ -613,7 +625,7 @@ def entry_gate_tags(*, underlying: str, direction: str,
         tags.append("balance_min")
     elif cost > acct["balance"]:
         tags.append("balance_insufficient")
-    if cost > MAX_ENTRY_DOLLARS:
+    if cost > _entry_cap(acct["balance"]):
         tags.append("cost_cap")
     return tags
 
@@ -825,8 +837,9 @@ def open_high_conf_paper_position(
                       setup_type=setup_type_for_gate,
                       confidence=new_conf_for_gate, trigger_ref=trigger_ref)
         return None
-    if cost_basis > MAX_ENTRY_DOLLARS:
-        msg = f"cost ${cost_basis:.0f} > ${MAX_ENTRY_DOLLARS:.0f} max per-contract cap"
+    _cap = _entry_cap(acct["balance"])
+    if cost_basis > _cap:
+        msg = f"cost ${cost_basis:.0f} > ${_cap:.0f} cap (<=10% of ${acct['balance']:.0f} book)"
         log.info("  high-conf paper: %s", msg)
         log_decision(source="setup_high_conf", underlying=underlying,
                       direction=direction, reason=msg, taken=False,

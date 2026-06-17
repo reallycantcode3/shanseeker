@@ -915,7 +915,40 @@ def log_pushed_alert_with_calibration(
                 "UPDATE alerts_log SET raw_confidence = ?, calibration_note = ? WHERE id = ?",
                 (raw_confidence, calibration_note, sid),
             )
+    # UNIVERSAL REGIME STAMP (council 2026-06-16): stamp dealer-regime context
+    # on EVERY fire here, centrally, so no path can ship a signal without it.
+    # Before this, big_print stamped 0% and displacement/fire-on-confirm paths
+    # missed it — ~1/3-1/2 of recent signals had no GEX context, gutting the
+    # GEX leg. Self-sources the ticker's latest net-GEX (callers needn't pass
+    # it); explicit per-path stamps still run and simply overwrite with the
+    # same values. Best-effort: never blocks the fire.
+    if sid is not None:
+        try:
+            stamp_alert_regime_auto(sid, ticker)
+        except Exception:
+            pass
     return sid
+
+
+def latest_net_gex(ticker: str, max_age_sec: float = 1800) -> float | None:
+    """Most recent snapshot's total_net_gex for a ticker, None if stale/absent.
+    Lets the regime stamp self-source GEX without the caller threading it."""
+    with connect() as c:
+        r = c.execute(
+            "SELECT total_net_gex, captured_at FROM snapshots WHERE ticker=? "
+            "ORDER BY captured_at DESC LIMIT 1", (ticker.upper(),),
+        ).fetchone()
+    if r and r["total_net_gex"] is not None and (time.time() - r["captured_at"]) <= max_age_sec:
+        return float(r["total_net_gex"])
+    return None
+
+
+def stamp_alert_regime_auto(alert_id: int, ticker: str) -> None:
+    """Classify + stamp regime for an alert, self-sourcing the ticker's latest
+    net-GEX. Catch-all so every fire path gets a regime stamp."""
+    from .dealer_regime import classify, stamp_alert_regime
+    regime = classify(ticker=ticker, total_net_gex=latest_net_gex(ticker))
+    stamp_alert_regime(alert_id, regime)
 
 
 def log_pushed_alert(
