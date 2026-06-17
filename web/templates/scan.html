@@ -50,6 +50,24 @@
   .sc-arch.VOLATILE, .sc-arch.MUSH { background:#2a3142; color:#9aa; }
   .sc-play { color:#cdd; font-size:11px; margin:5px 0; }
   .sc-note { color:#889; font-size:10px; margin-bottom:6px; }
+  /* trade map */
+  .tm { background:#0d1118; border:1px solid #232a38; border-radius:6px; padding:6px 8px; margin:5px 0 7px; }
+  .tm-bias { font-size:10px; font-weight:800; border-radius:4px; padding:1px 7px; }
+  .tm-bias.tm-long { background:#1f4a36; color:#bfb; }
+  .tm-bias.tm-short { background:#5a2d2d; color:#fbb; }
+  .tm-bias.tm-range { background:#2a3142; color:#cdd; }
+  .tm-bias.tm-wait { background:#5a4a1e; color:#fe9; }
+  .tm-text { font-size:10.5px; color:#aab; margin-left:4px; }
+  .tm-lvls { display:flex; gap:6px; flex-wrap:wrap; margin-top:5px; align-items:center; }
+  .tm-lvl { font-size:11px; font-variant-numeric:tabular-nums; border-radius:4px; padding:1px 7px; font-weight:700; }
+  .tm-lbl { font-size:9px; font-weight:600; opacity:.7; text-transform:uppercase; }
+  .tm-lvl.tm-e { background:#1c2740; color:#bcd; }
+  .tm-lvl.tm-t { background:#1f4a36; color:#bfb; }
+  .tm-lvl.tm-s { background:#4a2020; color:#fbb; }
+  .tm-rr { font-size:10px; font-weight:800; border-radius:4px; padding:1px 6px; margin-left:auto; }
+  .tm-rr.good { background:#1f7a4d; color:#dfe; }
+  .tm-rr.ok { background:#3d4760; color:#cdd; }
+  .tm-rr.meh { background:#5a4a1e; color:#fe9; }
   /* heatmap grid */
   .hm { border-collapse:collapse; font-size:10px; font-variant-numeric:tabular-nums; width:100%; }
   .hm th { color:#778; font-weight:600; padding:1px 4px; text-align:right; }
@@ -68,6 +86,27 @@ function gexColor(v) {
   return `background:rgba(${Math.round(150+90*a)},55,55,${0.25+0.65*a}); color:${a>0.5?'#fff':'#fcc'};`;
 }
 function fmtExp(e){ return e.slice(4,6)+'/'+e.slice(6,8); }
+
+function tradeMap(t) {
+  if (!t) return '';
+  const biasCls = t.bias && t.bias.startsWith('LONG') ? 'tm-long'
+    : t.bias && t.bias.startsWith('SHORT') ? 'tm-short'
+    : t.bias === 'RANGE' ? 'tm-range' : 'tm-wait';
+  let lvls = '';
+  if (t.entry != null || t.target != null || t.stop != null) {
+    const cell = (lbl, v, c) => v == null ? '' :
+      `<span class="tm-lvl ${c}"><span class="tm-lbl">${lbl}</span> ${v}</span>`;
+    lvls = `<div class="tm-lvls">
+      ${cell('entry', t.entry, 'tm-e')}${cell('target', t.target, 'tm-t')}${cell('stop', t.stop, 'tm-s')}
+      ${t.rr != null ? `<span class="tm-rr ${t.rr>=1.5?'good':(t.rr>=1?'ok':'meh')}">R:R ${t.rr}</span>` : ''}
+    </div>`;
+  }
+  return `<div class="tm">
+    <span class="tm-bias ${biasCls}">${t.bias}</span>
+    <span class="tm-text">${t.text || ''}</span>
+    ${lvls}
+  </div>`;
+}
 
 function renderScan() {
   const f = document.getElementById('scan-filter').value;
@@ -104,6 +143,7 @@ function renderScan() {
         <span class="muted" style="font-size:10px; margin-left:auto;">$${r.spot}</span>
       </div>
       <div class="sc-play">▸ ${r.playbook || ''}</div>
+      ${tradeMap(r.trade)}
       <div class="sc-note">${r.note || ''}</div>
       ${grid}
     </div>`;

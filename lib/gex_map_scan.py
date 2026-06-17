@@ -38,6 +38,9 @@ POS_STRIKE_MIN = 0.10    # a strike counts as a "pos-gamma wall" if its net_gex
                          # is >= this fraction of the single biggest pos strike
 TRAP_NEG_MIN = 0.15      # a strike is "trap-door" if net_gex <= -this fraction
                          # of the biggest pos strike (a real negative shelf)
+MIN_HEADROOM_PCT = 1.5   # overhead magnet must be >=this % above spot for a
+                         # PIN_CUSHION_BULL (room to grind up). Magnet at spot
+                         # = a pin, not an uptrend (the GOOGL lesson).
 
 
 @dataclass
@@ -57,8 +60,56 @@ class GexMapScore:
     concentration: float                # band solidity, 0-1
     note: str
     playbook: str = ""                  # how to trade this archetype (fade vs go-with)
+    trade: Optional[dict] = None        # the trade map: {bias,entry,target,stop,rr,text}
 
     def to_dict(self): return asdict(self)
+
+
+def _build_trade(arch, spot, king, floor, trap, pocket_lo, pocket_hi,
+                 upper_magnet, headroom_pct, trap_dist):
+    """Turn the structure into a concrete trade map: bias + the three levels
+    (entry / target / stop) + reward:risk. Levels come straight off the gamma
+    structure, so the plan IS the map. None for un-tradeable archetypes."""
+    def rr(entry, target, stop):
+        try:
+            risk = abs(entry - stop); rew = abs(target - entry)
+            return round(rew / risk, 2) if risk > 0 else None
+        except Exception:
+            return None
+    if arch == "PIN_CUSHION_BULL":
+        entry = floor.strike if floor else spot   # buy the dip to the floor
+        target = upper_magnet.strike if upper_magnet else (king.strike if king else None)
+        stop = trap.strike if trap else None
+        return {"bias": "LONG", "entry": entry, "target": target, "stop": stop,
+                "rr": rr(entry, target, stop) if (entry and target and stop) else None,
+                "text": f"Long the {entry:g} floor (or dips), target the {target:g} magnet, "
+                        f"stop under the {stop:g} trap door."} if (target and stop) else None
+    if arch == "PIN_CUSHION_NEUTRAL":
+        lo = floor.strike if floor else pocket_lo
+        hi = upper_magnet.strike if upper_magnet else pocket_hi
+        return {"bias": "RANGE", "entry": None, "target": None, "stop": None, "rr": None,
+                "text": f"Range {lo:g}–{hi:g}: fade strength toward {hi:g}, buy weakness toward "
+                        f"{lo:g}. No directional edge — scalp the pin."}
+    if arch == "SQUEEZE_RAMP":
+        target = upper_magnet.strike if upper_magnet else None
+        stop = floor.strike if floor else round(spot * 0.99, 2)
+        return {"bias": "LONG (go-with)", "entry": round(spot, 2), "target": target, "stop": stop,
+                "rr": rr(spot, target, stop) if target else None,
+                "text": f"Go-with on strength above {spot:g} — neg gamma above accelerates rallies; "
+                        f"stop on loss of {stop:g}" + (f", next fuel {target:g}." if target else ".")}
+    if arch == "AIR_POCKET":
+        stop = round(spot * 1.01, 2)
+        target = trap.strike if trap else round(spot * 0.97, 2)
+        return {"bias": "SHORT (go-with)", "entry": round(spot, 2), "target": target, "stop": stop,
+                "rr": rr(spot, target, stop),
+                "text": f"Momentum-short on break below {spot:g} — neg gamma below accelerates the "
+                        f"drop toward {target:g}; stop back above {stop:g}."}
+    if arch == "TRAP_DOOR_RISK":
+        lvl = trap.strike if trap else (floor.strike if floor else spot)
+        return {"bias": "WAIT", "entry": None, "target": None, "stop": lvl, "rr": None,
+                "text": f"Fragile — shelf right under spot ({lvl:g}). Only long on a confirmed hold "
+                        f"of {lvl:g}; below it = air pocket. Better as a watch than a trade."}
+    return None
 
 
 def score_gex_map(snap) -> Optional[GexMapScore]:
@@ -118,6 +169,14 @@ def score_gex_map(snap) -> Optional[GexMapScore]:
     # overhead magnet pull = positive gamma at/above spot (room to grind up)
     upside_pull = sum(a.net_gex for a in walls if a.strike >= spot)
     upside_frac = upside_pull / total_pos
+    # HEADROOM (added 2026-06-17 per the GOOGL find): the strongest wall ABOVE
+    # spot and how far up it is. A huge magnet sitting +0.7% away PINS price to
+    # it — that's a pin, not an uptrend. "Room to grind up" needs the overhead
+    # magnet meaningfully above spot. GOOGL's +59M wall at +0.7% was being
+    # mislabeled BULL; with headroom it's correctly a tight PIN.
+    upper_walls = [a for a in walls if a.strike > spot]
+    upper_magnet = max(upper_walls, key=lambda a: a.net_gex) if upper_walls else None
+    headroom_pct = (upper_magnet.strike - spot) / spot * 100 if upper_magnet else 0.0
 
     # ---- scoring ----
     s_regime = 25 * min(1.0, max(0.0, (pos_dominance - 0.5) / 0.45))   # 0.5->0, 0.95->25
@@ -154,10 +213,17 @@ def score_gex_map(snap) -> Optional[GexMapScore]:
             arch, playbook = "MUSH", "structure too diffuse to read — skip"
         elif trap is not None and -1.5 <= (trap_dist or -99) < 0:
             arch, playbook = "TRAP_DOOR_RISK", "shelf right under spot — fragile; only long on a confirmed hold"
-        elif spot_in_pocket and floor is not None and upside_frac >= 0.25 and trap is not None:
-            arch, playbook = "PIN_CUSHION_BULL", "uptrend-favorable: supported, grind up into the magnet; trap door = stop"
+        elif (spot_in_pocket and floor is not None and trap is not None
+              and headroom_pct >= MIN_HEADROOM_PCT and upside_frac >= 0.25):
+            arch, playbook = "PIN_CUSHION_BULL", (
+                f"uptrend-favorable: supported, room to grind {headroom_pct:.1f}% "
+                f"up into the {upper_magnet.strike:g} magnet; trap door = stop")
         elif spot_in_pocket:
-            arch, playbook = "PIN_CUSHION_NEUTRAL", "pinned/mean-revert: fade the edges toward the magnet"
+            # clean positive structure but the magnet is at/below spot — a PIN,
+            # not a ramp (e.g. GOOGL: +59M wall only +0.7% away → pins fast)
+            arch, playbook = "PIN_CUSHION_NEUTRAL", (
+                f"tight pin (magnet only {headroom_pct:+.1f}% off spot): mean-revert, "
+                f"fade the edges; not enough headroom to be an uptrend setup")
         else:
             arch, playbook = "MUSH", "no clean structure around spot — skip"
     else:
@@ -185,6 +251,8 @@ def score_gex_map(snap) -> Optional[GexMapScore]:
         pocket_lo=pocket_lo, pocket_hi=pocket_hi,
         pos_dominance=round(pos_dominance, 3), concentration=round(solidity, 3),
         note=note, playbook=playbook,
+        trade=_build_trade(arch, spot, king, floor, trap, pocket_lo, pocket_hi,
+                           upper_magnet, headroom_pct, trap_dist),
     )
 
 
