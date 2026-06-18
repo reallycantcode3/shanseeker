@@ -13,15 +13,27 @@
 </div>
 
 <div class="panel" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-  <button class="ai-btn ai-btn-primary" onclick="runScan(false)" id="scan-wl">⚡ Scan watchlist (instant)</button>
-  <button class="ai-btn" onclick="runScan(true)" id="scan-uni">🌐 Full universe (slow, paced)</button>
+  <span style="font-size:11px;">scope:
+    <select id="scan-scope" onchange="loadScope()" style="background:#141821; color:#cdd; border:1px solid #2a3142; border-radius:4px; padding:3px 6px;">
+      <option value="watchlist">⚡ Watchlist (16, live)</option>
+      <option value="core">Core (49, cached)</option>
+      <option value="universe">🌐 Universe (215, cached)</option>
+    </select>
+  </span>
+  <button class="ai-btn" id="scan-refresh" onclick="refreshSweep()" style="display:none;">↻ Run sweep</button>
   <span class="muted" id="scan-status" style="font-size:11px;"></span>
   <span style="margin-left:auto; font-size:11px;">
-    filter:
+    sort:
+    <select id="scan-sort" onchange="renderScan()" style="background:#141821; color:#cdd; border:1px solid #2a3142; border-radius:4px; padding:2px 6px;">
+      <option value="score">structure score</option>
+      <option value="rr">trade R:R</option>
+    </select>
+    &nbsp;filter:
     <select id="scan-filter" onchange="renderScan()" style="background:#141821; color:#cdd; border:1px solid #2a3142; border-radius:4px; padding:2px 6px;">
       <option value="all">all</option>
       <option value="PIN_CUSHION_BULL">🎯 uptrend (pin-cushion bull)</option>
       <option value="SQUEEZE_RAMP">🚀 squeeze ramp (neg-gamma bull)</option>
+      <option value="tradeable">tradeable only (long/short)</option>
       <option value="pos">positive-gamma family</option>
       <option value="neg">negative-gamma family</option>
     </select>
@@ -110,11 +122,15 @@ function tradeMap(t) {
 
 function renderScan() {
   const f = document.getElementById('scan-filter').value;
+  const sort = document.getElementById('scan-sort').value;
   const cards = document.getElementById('scan-cards');
-  let rows = SCAN;
-  if (f === 'pos') rows = SCAN.filter(r => r.pos_dominance >= 0.55);
-  else if (f === 'neg') rows = SCAN.filter(r => r.pos_dominance < 0.55);
-  else if (f !== 'all') rows = SCAN.filter(r => r.archetype === f);
+  let rows = SCAN.slice();
+  if (f === 'pos') rows = rows.filter(r => r.pos_dominance >= 0.55);
+  else if (f === 'neg') rows = rows.filter(r => r.pos_dominance < 0.55);
+  else if (f === 'tradeable') rows = rows.filter(r => r.trade && r.trade.bias && (r.trade.bias.startsWith('LONG') || r.trade.bias.startsWith('SHORT')));
+  else if (f !== 'all') rows = rows.filter(r => r.archetype === f);
+  if (sort === 'rr') rows.sort((a, b) => ((b.trade && b.trade.rr) || -1) - ((a.trade && a.trade.rr) || -1));
+  else rows.sort((a, b) => b.score - a.score);
   if (!rows.length) { cards.innerHTML = '<span class="muted">no tickers match this filter.</span>'; return; }
   cards.innerHTML = rows.map(r => {
     const cls = r.archetype === 'PIN_CUSHION_BULL' ? 'bull'
@@ -150,21 +166,60 @@ function renderScan() {
   }).join('');
 }
 
-async function runScan(universe) {
+let _pollTimer = null;
+function curScope() { return document.getElementById('scan-scope').value; }
+
+function summarize(d) {
   const st = document.getElementById('scan-status');
-  st.textContent = universe ? 'scanning full universe (paced, ~2-4 min)…' : 'scanning watchlist…';
-  document.getElementById('scan-wl').disabled = true; document.getElementById('scan-uni').disabled = true;
+  const bull = SCAN.filter(x => x.archetype === 'PIN_CUSHION_BULL').length;
+  const sq = SCAN.filter(x => x.archetype === 'SQUEEZE_RAMP').length;
+  let age = '';
+  if (d.cached && d.ts) {
+    const mins = Math.round((Date.now()/1000 - d.ts)/60);
+    age = ` · swept ${mins < 1 ? 'just now' : mins+'m ago'} (${d.count}/${d.n_requested||'?'} resolved)`;
+  } else { age = ` · live ${new Date().toLocaleTimeString()}`; }
+  const sweeping = d.sweep_status === 'running' ? ' · 🌀 sweep running…' : '';
+  st.textContent = `${SCAN.length} scanned · ${bull} pin-cushion bull · ${sq} squeeze ramp${age}${sweeping}`;
+}
+
+async function loadScope() {
+  const scope = curScope();
+  const refreshBtn = document.getElementById('scan-refresh');
+  refreshBtn.style.display = (scope === 'watchlist') ? 'none' : '';
+  document.getElementById('scan-status').textContent = 'loading ' + scope + '…';
   try {
-    const r = await fetch('/api/gex-scan' + (universe ? '?universe=1' : ''));
+    const r = await fetch('/api/gex-scan?scope=' + scope);
     const d = await r.json();
     SCAN = d.scored || [];
-    const bull = SCAN.filter(x => x.archetype === 'PIN_CUSHION_BULL').length;
-    const sq = SCAN.filter(x => x.archetype === 'SQUEEZE_RAMP').length;
-    st.textContent = `${SCAN.length} scanned · ${bull} uptrend pin-cushion · ${sq} squeeze ramp · ${new Date().toLocaleTimeString()}`;
-    renderScan();
-  } catch (e) { st.textContent = 'scan failed: ' + e; }
-  document.getElementById('scan-wl').disabled = false; document.getElementById('scan-uni').disabled = false;
+    if (!SCAN.length && scope !== 'watchlist') {
+      document.getElementById('scan-status').textContent =
+        'no cached sweep yet — click "↻ Run sweep" (takes a few minutes; runs best after hours).';
+      document.getElementById('scan-cards').innerHTML = '';
+    } else { summarize(d); renderScan(); }
+    if (d.sweep_status === 'running' && !_pollTimer) pollSweep();
+  } catch (e) { document.getElementById('scan-status').textContent = 'load failed: ' + e; }
 }
-runScan(false);
+
+async function refreshSweep() {
+  const scope = curScope();
+  if (scope === 'watchlist') return loadScope();
+  await fetch('/api/gex-scan/refresh?scope=' + scope, { method: 'POST' });
+  document.getElementById('scan-status').textContent =
+    `🌀 sweeping ${scope} (~${scope==='universe'?'12-16':'3-4'} min, paced)… results stream in when done.`;
+  pollSweep();
+}
+
+function pollSweep() {
+  clearTimeout(_pollTimer);
+  _pollTimer = setTimeout(async () => {
+    const scope = curScope();
+    const r = await fetch('/api/gex-scan?scope=' + scope);
+    const d = await r.json();
+    if (d.scored && d.scored.length) { SCAN = d.scored; summarize(d); renderScan(); }
+    if (d.sweep_status === 'running') pollSweep(); else _pollTimer = null;
+  }, 20000);
+}
+
+loadScope();
 </script>
 {% endblock %}

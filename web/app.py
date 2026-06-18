@@ -945,36 +945,40 @@ def gex_scan_page():
 
 @app.route("/api/gex-scan")
 def api_gex_scan():
-    """Score the watchlist's GEX-map structure + return heatmap grids. Scans
-    DB-fresh snapshots only (instant, no API hit). ?universe=1 paces a live
-    netgex sweep of the full swing universe (slow — runs best after hours)."""
-    from lib.gex_map_scan import scan, heatmap_grid
+    """GEX-map scan. ?scope=watchlist (16, instant DB) | core (49) | universe
+    (215). Watchlist runs live every call. Core/universe serve the cached
+    sweep (they take minutes); refresh them via /api/gex-scan/refresh."""
+    from lib.gex_map_scan import scan_full, load_cache, sweep_status
     from lib.config import current_watchlist
     import time as _t
-    universe = request.args.get("universe") == "1"
-    if universe:
-        from lib.swing_universe import SWING_UNIVERSE
-        tickers = SWING_UNIVERSE
-        client = Bullflow()
-    else:
-        tickers = current_watchlist()
-        client = None
-    try:
-        scored = scan(tickers, client=client, pace_sec=4.5)
-    except Exception as e:
-        app.logger.warning("gex-scan failed: %s", e)
-        return jsonify({"scored": [], "error": str(e)})
-    # attach a heatmap grid per ticker from the latest DB snapshot
-    out = []
-    for s in scored:
-        d = s.to_dict()
+    scope = request.args.get("scope", "watchlist")
+    if scope == "watchlist":
         try:
-            snap = snapshot_at_or_before(s.ticker, _t.time())
-            d["grid"] = heatmap_grid(snap) if snap else None
-        except Exception:
-            d["grid"] = None
-        out.append(d)
-    return jsonify({"scored": out, "universe": universe, "ts": _t.time()})
+            scored = scan_full(current_watchlist(), client=None)
+        except Exception as e:
+            app.logger.warning("gex-scan failed: %s", e)
+            return jsonify({"scored": [], "error": str(e)})
+        return jsonify({"scope": scope, "scored": scored, "ts": _t.time(),
+                         "cached": False})
+    # core / universe → cached
+    cache = load_cache(scope) or {"scored": [], "ts": None, "count": 0}
+    cache["scope"] = scope
+    cache["cached"] = True
+    cache["sweep_status"] = sweep_status(scope)
+    return jsonify(cache)
+
+
+@app.route("/api/gex-scan/refresh", methods=["POST"])
+def api_gex_scan_refresh():
+    """Kick a background sweep for a scope (core/universe). Returns immediately;
+    the page polls /api/gex-scan?scope=… for the result."""
+    from lib.gex_map_scan import start_sweep
+    from lib.gex_universe import SCOPES
+    scope = (request.args.get("scope") or (request.json or {}).get("scope") or "core")
+    if scope not in SCOPES:
+        return jsonify({"error": f"unknown scope {scope}"}), 400
+    status = start_sweep(scope, SCOPES[scope])
+    return jsonify({"scope": scope, "status": status})
 
 
 @app.route("/api/gex-flow/<ticker>")

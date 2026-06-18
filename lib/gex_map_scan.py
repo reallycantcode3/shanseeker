@@ -314,6 +314,96 @@ def scan(tickers: list[str], *, use_db_first: bool = True,
     return out
 
 
+def scan_full(tickers: list[str], *, client=None, pace_sec: float = 4.5) -> list[dict]:
+    """Scan + build the heatmap grid in ONE netgex pass per ticker. Returns
+    render-ready dicts (score fields + 'grid'). Used by the live API and the
+    cached sweeps so a name is fetched only once."""
+    import time
+    from .snapshots import snapshot_at_or_before
+    out = []
+    for t in tickers:
+        snap = snapshot_at_or_before(t, time.time())
+        fresh_db = snap is not None and getattr(snap, "strikes", None)
+        if not fresh_db and client is not None:
+            try:
+                snap = client.netgex(t)
+                time.sleep(pace_sec)
+            except Exception as e:
+                log.warning("netgex failed for %s: %s", t, e)
+                continue
+        if snap is None or not getattr(snap, "strikes", None):
+            continue
+        try:
+            sc = score_gex_map(snap)
+            if not sc:
+                continue
+            d = sc.to_dict()
+            d["grid"] = heatmap_grid(snap)
+            out.append(d)
+        except Exception as e:
+            log.warning("score failed for %s: %s", t, e)
+    out.sort(key=lambda x: -x.get("score", 0))
+    return out
+
+
+# ---- cached sweeps (so a 215-name scan isn't re-run on every page load) ----
+import json as _json
+import time as _time
+import threading as _threading
+from pathlib import Path as _Path
+
+_CACHE_DIR = _Path(__file__).resolve().parent.parent / "data" / "gex_scan_cache"
+_JOBS: dict = {}   # scope -> "running" | "done" ; guards against duplicate sweeps
+_JOBS_LOCK = _threading.Lock()
+
+
+def load_cache(scope: str) -> Optional[dict]:
+    p = _CACHE_DIR / f"{scope}.json"
+    if not p.exists():
+        return None
+    try:
+        return _json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def run_and_cache(scope: str, tickers: list[str], pace_sec: float = 4.5) -> dict:
+    """Run a full scan+grid sweep and persist it. Uses a fresh Bullflow client."""
+    from .bullflow import Bullflow
+    scored = scan_full(tickers, client=Bullflow(), pace_sec=pace_sec)
+    payload = {"scope": scope, "ts": _time.time(), "count": len(scored),
+               "n_requested": len(tickers), "scored": scored}
+    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    (_CACHE_DIR / f"{scope}.json").write_text(_json.dumps(payload), encoding="utf-8")
+    return payload
+
+
+def start_sweep(scope: str, tickers: list[str]) -> str:
+    """Kick a sweep on a background daemon thread. Returns 'started' or
+    'already_running'. Won't launch a duplicate of an in-flight scope."""
+    with _JOBS_LOCK:
+        if _JOBS.get(scope) == "running":
+            return "already_running"
+        _JOBS[scope] = "running"
+
+    def _worker():
+        try:
+            run_and_cache(scope, tickers)
+        except Exception as e:
+            log.warning("sweep %s failed: %s", scope, e)
+        finally:
+            with _JOBS_LOCK:
+                _JOBS[scope] = "done"
+
+    _threading.Thread(target=_worker, name=f"gex-sweep-{scope}", daemon=True).start()
+    return "started"
+
+
+def sweep_status(scope: str) -> str:
+    with _JOBS_LOCK:
+        return _JOBS.get(scope, "idle")
+
+
 # ---- CLI: python -m lib.gex_map_scan [TICKER ...]  (defaults to swing universe) ----
 def _main():
     import sys, time
