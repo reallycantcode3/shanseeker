@@ -38,6 +38,52 @@
   </div>
 </div>
 
+{# ===== TWO SCORECARDS (2026-06-23): signal quality vs management quality ===== #}
+{% if signal_quality %}
+<div class="journal-header" style="margin-top:1.5rem;">
+  <h2 style="margin:0;">Signal quality — did the call offer a base hit?</h2>
+  <div class="muted journal-subtitle">
+    Share of fired signals whose contract peaked ≥20% (a capturable base hit,
+    session-capped, not stopped first). Ungraded = no trusted option premium to
+    grade against — never counted as a loss.
+  </div>
+</div>
+<div class="hero-scorecard">
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Playable-win rate</div>
+    <div class="scorecard-value">{% if signal_quality.overall.playable_win_pct is not none %}{{ "%.0f"|format(signal_quality.overall.playable_win_pct) }}%{% else %}—{% endif %}</div>
+    <div class="scorecard-detail">lb {{ "%.0f"|format(signal_quality.overall.playable_win_lb_pct or 0) }}% · graded n={{ signal_quality.overall.n_graded }}</div>
+  </div>
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Premium coverage</div>
+    <div class="scorecard-value {% if signal_quality.overall.ungraded_pct > 30 %}bear{% endif %}">{{ "%.0f"|format(100 - signal_quality.overall.ungraded_pct) }}%</div>
+    <div class="scorecard-detail">{{ "%.0f"|format(signal_quality.overall.ungraded_pct) }}% ungraded · total {{ signal_quality.overall.n_total }}</div>
+  </div>
+</div>
+{% endif %}
+
+{% if management_quality %}
+<div class="journal-header" style="margin-top:1.5rem;">
+  <h2 style="margin:0;">Management quality — did Mimir handle it well?</h2>
+  <div class="muted journal-subtitle">
+    Capture ratio = realized ÷ the ideal base-hit+runner, on trades Mimir took.
+    ≥80% strong, 60–79% ok, &lt;60% poor; &gt;100% beat the plan.
+  </div>
+</div>
+<div class="hero-scorecard">
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Avg capture</div>
+    <div class="scorecard-value">{% if management_quality.overall.avg_capture_pct is not none %}{{ "%.0f"|format(management_quality.overall.avg_capture_pct) }}%{% else %}—{% endif %}</div>
+    <div class="scorecard-detail">graded n={{ management_quality.overall.n_capture_graded }} of {{ management_quality.overall.n_closed }} closed</div>
+  </div>
+  <div class="scorecard-tile">
+    <div class="scorecard-label">Win rate (took)</div>
+    <div class="scorecard-value">{{ "%.0f"|format(management_quality.overall.win_rate) }}%</div>
+    <div class="scorecard-detail">avg P&amp;L ${{ "%.0f"|format(management_quality.overall.avg_realized_pnl) }}</div>
+  </div>
+</div>
+{% endif %}
+
 {% if report.divergences %}
 <div class="panel" style="background:rgba(239,68,68,0.07); border-color:rgba(239,68,68,0.35); margin-bottom:14px;">
   <strong class="bear">⚠ Reality check:</strong>

@@ -128,6 +128,19 @@
         <td><a href="{{ url_for('ticker_detail', ticker=r.ticker) }}" style="color:var(--accent); text-decoration:none; font-weight:600;">{{ r.ticker }}</a></td>
         <td>
           <span class="setup-pill {{ r.direction }}" style="font-size:10.5px;">{{ r.setup_type|replace('_', ' ') }}</span>
+          {% set mk = mimir_markers.get(r.id) if mimir_markers else None %}
+          {% if mk %}
+            {% if mk.state == 'in' %}
+              <span class="setup-pill" style="background:rgba(20,184,166,0.18); color:#14b8a6; font-size:9.5px; font-weight:700;" title="Mimir is IN this trade (paper, {{ mk.status }})">◉ MIMIR IN</span>
+            {% elif mk.state == 'closed' %}
+              <span class="setup-pill" style="background:rgba(20,184,166,0.10); color:#5dcaa5; font-size:9.5px;" title="Mimir traded this — closed{% if mk.total_capture_ratio is not none %} · capture {{ '%.0f'|format(mk.total_capture_ratio*100) }}%{% endif %}">◉ traded</span>
+            {% else %}
+              <span class="setup-pill" style="background:rgba(136,135,128,0.12); color:#888780; font-size:9.5px;" title="Shadow only — recorded, not traded (advisory)">👻 shadow</span>
+            {% endif %}
+          {% endif %}
+          {% if r.ai_verdict %}
+            <span class="setup-pill" style="background:{% if r.ai_verdict == 'TAKE' %}rgba(99,153,34,0.16); color:#639922{% else %}rgba(136,135,128,0.14); color:#888780{% endif %}; font-size:9.5px; cursor:help;" title="Mimir trader-vet: {{ r.ai_verdict }}{% if r.ai_confidence %} (conviction {{ r.ai_confidence }}){% endif %}&#10;{{ r.ai_reason }}">🧠 {{ r.ai_verdict }}</span>
+          {% endif %}
         </td>
         <td class="{% if r.direction == 'bullish' %}bull{% elif r.direction == 'bearish' %}bear{% else %}muted{% endif %}" style="text-transform:uppercase; font-size:10px; letter-spacing:0.4px; font-weight:600;">{{ r.direction }}</td>
         <td class="muted" style="font-size:10px; text-transform:uppercase; letter-spacing:0.4px;">{{ r.horizon }}</td>

@@ -1040,6 +1040,13 @@ def api_trade_now():
     except Exception as e:
         app.logger.warning("trade-now build failed: %s", e)
         tickets = []
+    # Tag each ticket with whether Mimir is actually IN the trade (vs shadow).
+    try:
+        markers = _mimir_positions_by_alert([t.get("alert_id") for t in tickets])
+        for t in tickets:
+            t["mimir"] = markers.get(t.get("alert_id"))
+    except Exception as e:
+        app.logger.warning("trade-now mimir markers failed: %s", e)
     return jsonify({"tickets": tickets, "ts": time.time()})
 
 
@@ -1055,6 +1062,64 @@ def all_setups():
                 all_setups.append(s)
     all_setups.sort(key=lambda s: s["confidence"], reverse=True)
     return render_template("setups.html", setups=all_setups)
+
+
+def _mimir_positions_by_alert(alert_ids):
+    """Map alert_id -> Mimir's marker state for the feed (2026-06-23). Batch,
+    no N+1. Distinguishes a real position Mimir is IN from a shadow-only
+    (advisory) one, so the feed can clearly show which signals Mimir actually
+    paper-traded vs merely recorded.
+
+    Links by the alert_id column (positions opened after it was added) OR the
+    legacy trigger_ref (= the alert id for setup_high_conf positions opened
+    before the column existed). State priority: in > closed(real) > shadow.
+    """
+    ids = []
+    for a in alert_ids or []:
+        try:
+            ids.append(int(a))
+        except (TypeError, ValueError):
+            pass
+    if not ids:
+        return {}
+    ph = ",".join("?" for _ in ids)
+    str_ids = [str(i) for i in ids]
+    rank = {"in": 3, "closed": 2, "shadow": 1}
+    out: dict = {}
+    from lib.snapshots import connect as _connect
+    with _connect() as c:
+        rows = c.execute(
+            f"""SELECT id, alert_id, trigger_ref, COALESCE(is_shadow,0) AS is_shadow,
+                       status, symbol, direction, unrealized_pnl, realized_pnl,
+                       total_capture_ratio, closed_at
+                FROM paper_positions
+                WHERE alert_id IN ({ph})
+                   OR (trigger_source='setup_high_conf' AND trigger_ref IN ({ph}))
+                ORDER BY opened_at""",
+            (*ids, *str_ids),
+        ).fetchall()
+    for r in rows:
+        aid = r["alert_id"]
+        if aid is None:
+            try:
+                aid = int(r["trigger_ref"])
+            except (TypeError, ValueError):
+                continue
+        if r["is_shadow"]:
+            state = "shadow"
+        elif r["status"] in ("open", "partial_t1"):
+            state = "in"
+        else:
+            state = "closed"
+        cur = out.get(aid)
+        if cur is None or rank[state] > rank[cur["state"]]:
+            out[aid] = {
+                "state": state, "position_id": r["id"], "status": r["status"],
+                "is_shadow": bool(r["is_shadow"]),
+                "unrealized_pnl": r["unrealized_pnl"], "realized_pnl": r["realized_pnl"],
+                "total_capture_ratio": r["total_capture_ratio"],
+            }
+    return out
 
 
 @app.route("/alerts-log")
@@ -1113,6 +1178,14 @@ def alerts_log_page():
     hit = len([r for r in rows if r["status"] == "hit_target"])
     expired = len([r for r in rows if r["status"] == "expired"])
 
+    # Mark which fired alerts Mimir actually paper-traded ("Mimir IN") vs only
+    # shadowed (advisory) — batch, no N+1.
+    try:
+        mimir_markers = _mimir_positions_by_alert([r["id"] for r in rows])
+    except Exception as e:
+        app.logger.warning("mimir markers failed: %s", e)
+        mimir_markers = {}
+
     return render_template(
         "alerts_log.html",
         rows=rows,
@@ -1122,6 +1195,7 @@ def alerts_log_page():
         ticker_filter=ticker_filter,
         status_filter=status_filter,
         all_tickers=sorted(set(r["ticker"] for r in rows)),
+        mimir_markers=mimir_markers,
     )
 
 
@@ -2359,7 +2433,42 @@ def edge_page():
     except Exception:
         pass
     report = build_edge_report()
-    return render_template("edge.html", report=report)
+    # Two scorecards (2026-06-23): signal quality (was the call good) +
+    # management quality (did Mimir handle it well) — see edge_report docstrings.
+    try:
+        from lib.edge_report import signal_quality_report, management_quality_report
+        signal_quality = signal_quality_report()
+        management_quality = management_quality_report()
+    except Exception as e:
+        app.logger.warning("scorecards failed to build: %s", e)
+        signal_quality = management_quality = None
+    return render_template("edge.html", report=report,
+                           signal_quality=signal_quality,
+                           management_quality=management_quality)
+
+
+@app.route("/api/signal-quality")
+def api_signal_quality():
+    """Signal-quality scorecard: playable >=20% base-hit rate per signal.
+    'ungraded' = no trusted option premium to grade against (never a loss)."""
+    from lib.edge_report import signal_quality_report
+    try:
+        return jsonify(signal_quality_report())
+    except Exception as e:
+        app.logger.warning("signal-quality api failed: %s", e)
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/management-quality")
+def api_management_quality():
+    """Management-quality scorecard: capture ratio of the ideal base-hit+runner
+    on the trades Mimir actually took (real, closed, non-shadow)."""
+    from lib.edge_report import management_quality_report
+    try:
+        return jsonify(management_quality_report())
+    except Exception as e:
+        app.logger.warning("management-quality api failed: %s", e)
+        return jsonify({"error": str(e)}), 500
 
 
 # ============================================================================

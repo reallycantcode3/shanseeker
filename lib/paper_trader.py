@@ -630,12 +630,36 @@ def entry_gate_tags(*, underlying: str, direction: str,
     return tags
 
 
+# Entry-context fields stamped on every opened position (rich record, 2026-06-23).
+# Order MUST match the INSERT column order in the open_* functions below.
+_ENTRY_CTX_FIELDS = (
+    "alert_id", "iv_regime_at_fire", "gex_sign_at_fire", "vanna_posture_at_fire",
+    "vanna_net_vex_at_fire", "raw_confidence", "calibrated_confidence",
+    "calibration_note", "calibration_mode_at_fire",
+)
+
+
+def _entry_ctx_values(entry_context: Optional[dict], trigger_ref=None) -> tuple:
+    """Entry-context values in `_ENTRY_CTX_FIELDS` column order.
+
+    Defaults `alert_id` from a numeric `trigger_ref` when not supplied (the
+    high-conf + shadow paths pass the fired alerts_log.id as trigger_ref).
+    """
+    ctx = dict(entry_context or {})
+    if ctx.get("alert_id") is None and trigger_ref is not None:
+        try:
+            ctx["alert_id"] = int(trigger_ref)
+        except (TypeError, ValueError):
+            pass
+    return tuple(ctx.get(f) for f in _ENTRY_CTX_FIELDS)
+
+
 def open_shadow_position(
     *,
     underlying: str, symbol: str, is_call: bool, strike: float,
     dte: Optional[int], direction: str, entry_premium: float,
     target_1_premium: float, target_2_premium: float, stop_premium: float,
-    trigger_ref: str, gate_tags: list[str],
+    trigger_ref: str, gate_tags: list[str], entry_context: Optional[dict] = None,
 ) -> Optional[int]:
     """Open a SHADOW position — the measurement counterfactual.
 
@@ -668,14 +692,18 @@ def open_shadow_position(
                 entry_premium, contracts, cost_basis,
                 target_1_premium, target_2_premium, stop_premium,
                 realistic_t1, realistic_t2, status, last_checked_at,
-                is_shadow, gate_tags)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,1,?)""",
+                is_shadow, gate_tags,
+                alert_id, iv_regime_at_fire, gex_sign_at_fire, vanna_posture_at_fire,
+                vanna_net_vex_at_fire, raw_confidence, calibrated_confidence,
+                calibration_note, calibration_mode_at_fire)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,1,?,?,?,?,?,?,?,?,?,?)""",
             (now, "setup_shadow", str(trigger_ref), "SHADOW",
              underlying.upper(), symbol, int(bool(is_call)), strike, dte, direction,
              entry_premium, 1.0, entry_premium * 100,
              target_1_premium, target_2_premium, stop_premium,
              realistic_t1, realistic_t2, now,
-             _json.dumps(gate_tags)),
+             _json.dumps(gate_tags),
+             *_entry_ctx_values(entry_context, trigger_ref)),
         )
         pos_id = cur.lastrowid
     log.info("  paper(SHADOW): OPEN #%d %s %s$%g %s premium=$%.2f tags=%s ref=%s",
@@ -740,7 +768,7 @@ def open_high_conf_paper_position(
     underlying: str, symbol: str, is_call: bool, strike: float,
     dte: Optional[int], direction: str, entry_premium: float,
     target_1_premium: float, target_2_premium: float, stop_premium: float,
-    trigger_ref: str,
+    trigger_ref: str, entry_context: Optional[dict] = None,
 ) -> Optional[int]:
     """Paper-trade a single contract on a fired high-conf setup.
 
@@ -858,13 +886,18 @@ def open_high_conf_paper_position(
                 underlying, symbol, is_call, strike, dte_at_open, direction,
                 entry_premium, contracts, cost_basis,
                 target_1_premium, target_2_premium, stop_premium,
-                realistic_t1, realistic_t2, status, last_checked_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)""",
+                realistic_t1, realistic_t2, status, last_checked_at,
+                alert_id, iv_regime_at_fire, gex_sign_at_fire, vanna_posture_at_fire,
+                vanna_net_vex_at_fire, raw_confidence, calibrated_confidence,
+                calibration_note, calibration_mode_at_fire)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?,
+                       ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (now, "setup_high_conf", str(trigger_ref), "AUTO_1C",
              underlying.upper(), symbol, int(bool(is_call)), strike, dte, direction,
              entry_premium, contracts, cost_basis,
              target_1_premium, target_2_premium, stop_premium,
-             realistic_t1, realistic_t2, now),
+             realistic_t1, realistic_t2, now,
+             *_entry_ctx_values(entry_context, trigger_ref)),
         )
         pos_id = cur.lastrowid
         c.execute(
@@ -989,7 +1022,49 @@ def _autolink_alert_state(trigger_ref, new_user_state: str,
 
 # ---------- Lifecycle: update open positions ----------
 
-def _close_position_partial(c, row, fill_price: float, fill_kind: str, now: float) -> None:
+def record_management_action(
+    c, *, position_id: int, action_type: str, trigger_reason: Optional[str] = None,
+    live_premium: Optional[float] = None, effective_stop: Optional[float] = None,
+    peak_premium_at_action: Optional[float] = None, fill_price: Optional[float] = None,
+    contracts_affected: Optional[float] = None, status_before: Optional[str] = None,
+    status_after: Optional[str] = None, realized_pnl_increment: Optional[float] = None,
+    notes: Optional[str] = None,
+) -> None:
+    """Best-effort audit log of ONE management decision (rich record, 2026-06-23).
+
+    A failure here MUST NEVER block a management decision or touch the money
+    path: the close/partial write has already committed before this is called;
+    this only appends a forensic row to paper_management_actions. Wrapped so a
+    logging error logs at WARNING and is swallowed (capture is secondary to
+    correct management).
+    """
+    try:
+        c.execute(
+            """INSERT INTO paper_management_actions
+               (position_id, action_at, action_type, trigger_reason, live_premium,
+                effective_stop, peak_premium_at_action, fill_price, contracts_affected,
+                status_before, status_after, realized_pnl_increment, notes)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (position_id, time.time(), action_type, trigger_reason, live_premium,
+             effective_stop, peak_premium_at_action, fill_price, contracts_affected,
+             status_before, status_after, realized_pnl_increment, notes),
+        )
+        c.commit()
+    except Exception as e:
+        log.warning("    paper: management-action log failed for #%s (%s): %s",
+                    position_id, action_type, e)
+        try:
+            c.rollback()
+        except Exception:
+            pass
+
+
+def _close_position_partial(c, row, fill_price: float, fill_kind: str, now: float, *,
+                            action_type: str = "T1_partial",
+                            trigger_reason: Optional[str] = None,
+                            live_premium: Optional[float] = None,
+                            effective_stop: Optional[float] = None,
+                            peak: Optional[float] = None) -> None:
     """Apply partial T1 fill — sell 50% at fill_price, leave 50% open."""
     is_shadow = bool(row["is_shadow"]) if "is_shadow" in row.keys() else False
     sell_contracts = row["contracts"] * 0.5
@@ -1032,6 +1107,14 @@ def _close_position_partial(c, row, fill_price: float, fill_kind: str, now: floa
     log.info("    paper%s: #%d partial fill @ %s $%.2f → +$%.2f realized",
              "(SHADOW)" if is_shadow else "", row["id"], fill_kind, fill_price,
              realized_increment)
+    record_management_action(
+        c, position_id=row["id"], action_type=action_type,
+        trigger_reason=trigger_reason or f"{fill_kind} partial — sold half, runner breakeven-protected",
+        live_premium=live_premium if live_premium is not None else fill_price,
+        effective_stop=effective_stop, peak_premium_at_action=peak,
+        fill_price=fill_price, contracts_affected=sell_contracts,
+        status_before=row["status"], status_after="partial_t1",
+        realized_pnl_increment=realized_increment)
     # Auto-link: T1 filled → mirror onto alert user_state + Discord 💰 ping.
     # No-op if this paper position didn't come from a setup-fire (flow-driven
     # positions don't have a matching alerts_log row by id). Shadows are
@@ -1040,7 +1123,12 @@ def _close_position_partial(c, row, fill_price: float, fill_kind: str, now: floa
         _autolink_alert_state(row["trigger_ref"], "partial", price=fill_price)
 
 
-def _close_position_full(c, row, fill_price: float, status: str, now: float) -> None:
+def _close_position_full(c, row, fill_price: float, status: str, now: float, *,
+                         action_type: Optional[str] = None,
+                         trigger_reason: Optional[str] = None,
+                         live_premium: Optional[float] = None,
+                         effective_stop: Optional[float] = None,
+                         peak: Optional[float] = None) -> None:
     """Close out fully (for T2 / SL / time). Handles partial state correctly."""
     is_shadow = bool(row["is_shadow"]) if "is_shadow" in row.keys() else False
     # If already partial_t1, only the remaining 50% is closing
@@ -1101,6 +1189,42 @@ def _close_position_full(c, row, fill_price: float, status: str, now: float) -> 
     log.info("    paper%s: #%d CLOSED %s @ $%.2f → final realized $%.2f (win=%s)",
              "(SHADOW)" if is_shadow else "", row["id"], status, fill_price,
              realized_increment, win)
+    record_management_action(
+        c, position_id=row["id"], action_type=action_type or status,
+        trigger_reason=trigger_reason,
+        live_premium=live_premium if live_premium is not None else fill_price,
+        effective_stop=effective_stop,
+        peak_premium_at_action=peak if peak is not None else row["peak_premium"],
+        fill_price=fill_price, contracts_affected=remaining,
+        status_before=row["status"], status_after=status,
+        realized_pnl_increment=realized_increment)
+    # Capture ratio (Phase 2, 2026-06-23) — how much of the ideal base-hit+runner
+    # this trade's MANAGEMENT realized. Read-derive only: never touches
+    # realized_pnl/balance (the money path already committed above). Best-effort.
+    try:
+        from .management_quality import compute_ideal_outcome, capture_ratios
+        peak_val = peak if peak is not None else (row["peak_premium"] or row["entry_premium"])
+        ideal = compute_ideal_outcome(
+            entry=row["entry_premium"], realistic_t1=row["realistic_t1"],
+            realistic_t2=row["realistic_t2"], contracts=row["contracts"], peak=peak_val)
+        caps = capture_ratios(total_realized, ideal)
+        c.execute(
+            """UPDATE paper_positions
+               SET ideal_base_hit_pnl=?, ideal_runner_pnl=?, ideal_outcome_pnl=?,
+                   base_hit_captured_pct=?, total_capture_ratio=?,
+                   exit_reason=?, final_premium=?, last_quote_at=?
+               WHERE id=?""",
+            (ideal["ideal_base_hit_pnl"], ideal["ideal_runner_pnl"],
+             ideal["ideal_outcome_pnl"], caps["base_hit_captured_pct"],
+             caps["total_capture_ratio"], action_type or status, fill_price, now,
+             row["id"]))
+        c.commit()
+    except Exception as e:
+        log.warning("    paper: capture-ratio compute failed for #%s: %s", row["id"], e)
+        try:
+            c.rollback()
+        except Exception:
+            pass
     # Auto-link: full close → mirror onto alert user_state + Discord 🏁 ping.
     # Shadows are silent.
     if row["trigger_source"] == "setup_high_conf" and not is_shadow:
@@ -1237,7 +1361,10 @@ def update_open_positions(client) -> dict:
                                     "for %ds (src=%r); closing at eff_stop=$%.2f",
                                     fresh["id"], fresh["underlying"], int(stale_for),
                                     src, eff_stop)
-                        _close_position_full(c, fresh, eff_stop, "closed_other", now)
+                        _close_position_full(c, fresh, eff_stop, "closed_other", now,
+                                             action_type="force_close_stale",
+                                             trigger_reason=f"no usable quote {int(stale_for)}s (src={src!r})",
+                                             effective_stop=eff_stop, peak=peak)
                         stats["closes"] += 1
                         _STALE_SINCE.pop(row["id"], None)
                     else:
@@ -1284,7 +1411,10 @@ def update_open_positions(client) -> dict:
                     # market order — when price gaps through the level you get
                     # the gapped price, not your stop price. Filling at
                     # eff_stop overstated every stopped exit.
-                    _close_position_full(c, fresh, current, "closed_sl", now)
+                    _close_position_full(c, fresh, current, "closed_sl", now,
+                                         action_type="stop_trail" if is_trail else "stop_hardout",
+                                         trigger_reason=f"{label} stop hit (eff_stop=${eff_stop:.2f})",
+                                         live_premium=current, effective_stop=eff_stop, peak=peak)
                     stats["closes"] += 1
                     stats["stops"] += 1
                     if is_trail: stats["trails"] += 1
@@ -1308,7 +1438,10 @@ def update_open_positions(client) -> dict:
                 if current <= entry * FAST_STOP_FRACTION:
                     log.info("    paper: #%d %s FAST-COLLAPSE — current=$%.2f ≤ entry×%.2f",
                              fresh["id"], fresh["underlying"], current, FAST_STOP_FRACTION)
-                    _close_position_full(c, fresh, current, "closed_sl", now)
+                    _close_position_full(c, fresh, current, "closed_sl", now,
+                                         action_type="fast_collapse",
+                                         trigger_reason=f"collapsed to {current/entry*100:.0f}% of entry",
+                                         live_premium=current, effective_stop=eff_stop, peak=peak)
                     stats["closes"] += 1
                     stats["stops"] += 1
                     try:
@@ -1351,6 +1484,12 @@ def update_open_positions(client) -> dict:
                         log.info("    paper: #%d %s T2 reached @ $%.2f — runner mode, "
                                  "trailing peak × %.2f",
                                  fresh["id"], fresh["underlying"], peak, runner_factor)
+                        record_management_action(
+                            c, position_id=fresh["id"], action_type="runner_on",
+                            trigger_reason=f"peak ${peak:.2f} >= T2 ${t2:.2f} — trail ×{runner_factor:.2f}",
+                            live_premium=current, effective_stop=peak * runner_factor,
+                            peak_premium_at_action=peak,
+                            status_before=fresh["status"], status_after=fresh["status"])
                         try:
                             from .notifier import notify_paper_event
                             if not fresh["is_shadow"]: notify_paper_event(
@@ -1368,7 +1507,10 @@ def update_open_positions(client) -> dict:
                     # Fall through; runner trail handled by _effective_stop next cycle
                 elif peak >= (t2 or 0) > 0:
                     # Runner mode disabled — preserve legacy hard-close behavior
-                    _close_position_full(c, fresh, t2, "closed_t2", now)
+                    _close_position_full(c, fresh, t2, "closed_t2", now,
+                                         action_type="T2_close",
+                                         trigger_reason=f"peak ${peak:.2f} >= realistic_t2 ${t2:.2f}",
+                                         live_premium=current, peak=peak)
                     stats["closes"] += 1
                     continue
 
@@ -1378,7 +1520,10 @@ def update_open_positions(client) -> dict:
                 # standard optimistic limit-order assumption; realistic_t1
                 # already discounts the raw target by REALISTIC_FRACTION.
                 if fresh["status"] == "open" and peak >= fresh["realistic_t1"]:
-                    _close_position_partial(c, fresh, fresh["realistic_t1"], "T1", now)
+                    _close_position_partial(c, fresh, fresh["realistic_t1"], "T1", now,
+                                            action_type="T1_partial",
+                                            trigger_reason=f"peak ${peak:.2f} >= realistic_t1 ${fresh['realistic_t1']:.2f}",
+                                            live_premium=current, effective_stop=eff_stop, peak=peak)
                     stats["partials"] += 1
                     log.info("    paper: #%d %s T1 hit @ $%.2f — remainder now BREAKEVEN-protected",
                              fresh["id"], fresh["underlying"], fresh["realistic_t1"])
@@ -1412,7 +1557,10 @@ def update_open_positions(client) -> dict:
                              "T1 not hit, taking at current $%.2f",
                              fresh["id"], fresh["underlying"], int(age_sec/60),
                              (peak/entry - 1) * 100, take_at)
-                    _close_position_full(c, fresh, take_at, "closed_other", now)
+                    _close_position_full(c, fresh, take_at, "closed_other", now,
+                                         action_type="early_profit",
+                                         trigger_reason=f"age {int(age_sec/60)}m, peak +{(peak/entry-1)*100:.0f}% pre-T1",
+                                         live_premium=current, effective_stop=eff_stop, peak=peak)
                     stats["closes"] += 1
                     stats["early_takes"] += 1
                     try:
@@ -1442,7 +1590,10 @@ def update_open_positions(client) -> dict:
                     log.info("    paper: #%d %s TIME-STOP (%dm window, age=%dm) @ $%.2f",
                              fresh["id"], fresh["underlying"], int(ts_window/60),
                              int(age_sec/60), fill)
-                    _close_position_full(c, fresh, fill, "closed_time", now)
+                    _close_position_full(c, fresh, fill, "closed_time", now,
+                                         action_type="time_stop",
+                                         trigger_reason=f"{int(ts_window/60)}m time stop (age {int(age_sec/60)}m)",
+                                         live_premium=current, effective_stop=eff_stop, peak=peak)
                     stats["closes"] += 1
                     stats["time_stops"] += 1
                     try:

@@ -254,6 +254,101 @@ def vanna_confluence_edge() -> list[dict]:
     return out
 
 
+# ---------- the two scorecards (2026-06-23) ----------
+# Deliberately SEPARATE: signal quality answers "was the call good?" (did the
+# contract offer a capturable >=20% base hit), management quality answers "did
+# Mimir handle it well?" (capture ratio of the ideal base-hit+runner). Keeping
+# them apart prevents the conflation that hid the truth on earlier projects —
+# a good signal badly managed, or a bad signal, look identical in one P&L number.
+
+def signal_quality_report() -> dict:
+    """Of every fired signal, what fraction offered a capturable >=20% base hit?
+
+    Win = lib.win_criteria.win_status (playable +20% premium). Ungraded rows
+    (no trusted yf/yf_alt premium) are reported separately and NEVER counted as
+    losses — a missing measurement is not a loss.
+    """
+    from .win_criteria import win_status
+    with connect() as c:
+        rows = c.execute(
+            """SELECT setup_type, direction, option_premium_at_fire,
+                      option_premium_peak, option_premium_source,
+                      first_touch_session, would_stop_out_session,
+                      first_touch, would_stop_out
+               FROM alerts_log
+               WHERE status IN ('hit_target','expired')"""
+        ).fetchall()
+
+    def _blank():
+        return {"n_total": 0, "n_graded": 0, "wins": 0}
+    overall = _blank()
+    by_key: dict = {}
+    for r in rows:
+        w = win_status(r)
+        d = by_key.setdefault(f"{r['setup_type']} {r['direction']}", _blank())
+        for agg in (overall, d):
+            agg["n_total"] += 1
+            if w is not None:
+                agg["n_graded"] += 1
+                if w:
+                    agg["wins"] += 1
+
+    def _finish(d):
+        g, tot = d["n_graded"], d["n_total"]
+        ung = tot - g
+        return {
+            "n_total": tot, "n_graded": g, "n_ungraded": ung,
+            "ungraded_pct": (ung / tot * 100) if tot else 0.0,
+            "playable_win_pct": (d["wins"] / g * 100) if g else None,
+            "playable_win_lb_pct": (wilson_lower_bound(d["wins"], g) * 100) if g else None,
+        }
+    return {"overall": _finish(overall),
+            "by_setup": {k: _finish(v) for k, v in sorted(by_key.items())}}
+
+
+def management_quality_report() -> dict:
+    """On trades Mimir actually took (real, non-shadow, closed): how much of the
+    ideal base-hit+runner did its handling capture?
+
+    Rows whose capture ratio is NULL (ideal too small to grade — see
+    lib.management_quality) are excluded from avg_capture but still counted in
+    n_closed, so the average can't be silently corrupted by tiny-ideal noise.
+    """
+    with connect() as c:
+        rows = c.execute(
+            """SELECT trigger_source, status, realized_pnl, total_capture_ratio
+               FROM paper_positions
+               WHERE COALESCE(is_shadow,0)=0 AND closed_at IS NOT NULL"""
+        ).fetchall()
+
+    def _blank():
+        return {"n_closed": 0, "wins": 0, "pnl": 0.0, "caps": []}
+    overall = _blank()
+    by_key: dict = {}
+    for r in rows:
+        d = by_key.setdefault(f"{r['trigger_source']} / {r['status']}", _blank())
+        pnl = r["realized_pnl"] or 0.0
+        for agg in (overall, d):
+            agg["n_closed"] += 1
+            agg["pnl"] += pnl
+            if pnl > 0:
+                agg["wins"] += 1
+            if r["total_capture_ratio"] is not None:
+                agg["caps"].append(r["total_capture_ratio"])
+
+    def _finish(d):
+        n, caps = d["n_closed"], d["caps"]
+        return {
+            "n_closed": n,
+            "win_rate": (d["wins"] / n * 100) if n else 0.0,
+            "avg_realized_pnl": (d["pnl"] / n) if n else 0.0,
+            "n_capture_graded": len(caps),
+            "avg_capture_pct": (sum(caps) / len(caps) * 100) if caps else None,
+        }
+    return {"overall": _finish(overall),
+            "by_bucket": {k: _finish(v) for k, v in sorted(by_key.items())}}
+
+
 # ---------- combined ----------
 
 def build_edge_report() -> dict:

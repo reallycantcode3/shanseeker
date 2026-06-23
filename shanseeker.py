@@ -66,10 +66,13 @@ AI_GATE_MIN_TAKE_CONF = 60
 # ~2 weeks "AI-skip trades did X vs AI-take trades did Y" is a measured
 # answer. Flip back to True before any real-money phase.
 AI_GATE_BLOCKING = False
-# AI consulted only for fires at/above this conf — keeps API spend flat now
-# that AUTO_PAPER admits 85-89 (consulting ALL fires would ~triple call
-# volume and blow the monthly cap, which fails open and loses the data).
-AI_GATE_EVAL_MIN_CONF = 90
+# AI consulted for EVERY emitted signal at/above this conf (2026-06-23, per Shan:
+# the feed should "think like a trader" — every signal carries the vet's take/pass
+# + reasoning for the user to read). Lowered 90 → 85 (== FIRE_CONFIDENCE_THRESHOLD)
+# so the whole emitted feed is vetted. ADVISORY only: AI_GATE_BLOCKING stays False,
+# so this changes API call volume (~$3 → ~$5-8/mo, under the soft cap), NOT which
+# trades are taken. The gate fails OPEN if the cap is hit (monitor monthly_spend).
+AI_GATE_EVAL_MIN_CONF = 85
 
 # Hard suppression list — (setup_type, direction) pairs that don't fire AT ALL.
 # Different from edge_gate SUPPRESSED (which still records to the alerts_log
@@ -88,6 +91,41 @@ log = logging.getLogger("mimir")
 # comment at the displacement fetch site.
 _DISP_BARS_CACHE: dict[str, tuple] = {}
 DISP_BARS_TTL_SEC = 300
+
+
+def _build_entry_context(s, sid) -> dict:
+    """Rich entry-context stamp for a paper position (2026-06-23).
+
+    Confidence + calibration come from the setup/module; the dealer-regime
+    fields come from the just-written alerts_log row (authoritative — they were
+    computed at fire), so a paper position is always consistent with its alert.
+    Pure enrichment: a failure here just leaves fields NULL, never blocks the
+    trade.
+    """
+    from lib.confidence_calibration import CALIBRATION_MODE
+    ctx = {
+        "alert_id": int(sid) if str(sid).isdigit() else None,
+        "raw_confidence": getattr(s, "raw_confidence", None),
+        "calibrated_confidence": getattr(s, "confidence", None),
+        "calibration_note": getattr(s, "calibration_note", None),
+        "calibration_mode_at_fire": CALIBRATION_MODE,
+    }
+    try:
+        from lib.snapshots import connect
+        with connect() as c:
+            r = c.execute(
+                "SELECT iv_regime_at_fire, gex_sign_at_fire, vanna_posture_at_fire, "
+                "vanna_net_vex_at_fire FROM alerts_log WHERE id=?",
+                (int(sid),),
+            ).fetchone()
+        if r:
+            ctx["iv_regime_at_fire"] = r["iv_regime_at_fire"]
+            ctx["gex_sign_at_fire"] = r["gex_sign_at_fire"]
+            ctx["vanna_posture_at_fire"] = r["vanna_posture_at_fire"]
+            ctx["vanna_net_vex_at_fire"] = r["vanna_net_vex_at_fire"]
+    except Exception as e:
+        log.debug("entry-context regime read failed for sid=%s: %s", sid, e)
+    return ctx
 
 
 def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
@@ -253,6 +291,24 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
                              s.ticker, ai_verdict.get("verdict"),
                              ai_verdict.get("confidence"))
 
+        # Persist the trader-vet verdict on the alert so the FEED carries the
+        # reasoning the user reads (2026-06-23). Best-effort enrichment — never
+        # blocks the trade path. Records every consulted signal (>=85), whether
+        # the verdict was TAKE or SKIP.
+        if ai_verdict is not None:
+            try:
+                from lib.snapshots import connect as _connv
+                with _connv() as _cv:
+                    _cv.execute(
+                        "UPDATE alerts_log SET ai_verdict=?, ai_confidence=?, "
+                        "ai_reason=?, ai_checked_at=? WHERE id=?",
+                        (ai_verdict.get("verdict"),
+                         int(ai_verdict.get("confidence") or 0),
+                         (ai_verdict.get("reason") or "")[:500],
+                         time.time(), int(sid)))
+            except Exception as _e:
+                log.debug("ai-verdict persist failed for sid=%s: %s", sid, _e)
+
         # Pro gates (cooldown / same-day / same-direction / balance / cap) —
         # evaluated WITHOUT mutating; open_high_conf_paper_position still
         # re-enforces them on the real path. These always block: they're the
@@ -266,6 +322,10 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         shadow_tags += pro_tags
         blocking_tags += pro_tags
 
+        # Rich entry-context stamp (2026-06-23) — shared by the shadow + real
+        # position so both carry regime/conviction/calibration-mode at fire.
+        entry_context = _build_entry_context(s, sid)
+
         # ── SHADOW: always opens (the measurement counterfactual) ──
         open_shadow_position(
             underlying=s.ticker, symbol=sym, is_call=is_call,
@@ -274,7 +334,7 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
             direction=s.direction, entry_premium=premium,
             target_1_premium=t1_premium, target_2_premium=t2_premium,
             stop_premium=stop_premium, trigger_ref=str(sid),
-            gate_tags=shadow_tags,
+            gate_tags=shadow_tags, entry_context=entry_context,
         )
 
         # ── REAL path: only when every (currently-enforced) gate is clean ──
@@ -333,6 +393,7 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
             direction=s.direction, entry_premium=premium,
             target_1_premium=t1_premium, target_2_premium=t2_premium,
             stop_premium=stop_premium, trigger_ref=str(sid),
+            entry_context=entry_context,
         )
         # Stamp the advisory tags onto the REAL position too — e.g. a trade
         # taken while the AI said skip carries ["ai_skip"], so "AI-skip

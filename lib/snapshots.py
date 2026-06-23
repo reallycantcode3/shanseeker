@@ -226,6 +226,31 @@ CREATE INDEX IF NOT EXISTS idx_paper_decisions_recent
 CREATE INDEX IF NOT EXISTS idx_paper_decisions_ticker
   ON paper_decisions(underlying, decided_at DESC);
 
+-- Per-trade management-action log (rich record, 2026-06-23). One row per
+-- management decision on a paper position (T1 partial, runner trail, stop,
+-- early-profit, time-stop, ...), capturing the live premium + effective stop
+-- at that cycle. Lets us reconstruct exactly HOW Mimir handled each trade and
+-- compute capture ratio vs the ideal base-hit+runner. Best-effort logging:
+-- a failure to record an action must NEVER block the management decision.
+CREATE TABLE IF NOT EXISTS paper_management_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    position_id INTEGER NOT NULL,            -- FK to paper_positions.id
+    action_at REAL NOT NULL,
+    action_type TEXT NOT NULL,               -- T1_partial|T2_close|runner_trail|stop_trail|stop_hardout|fast_collapse|early_profit|time_stop
+    trigger_reason TEXT,                     -- short human-readable why
+    live_premium REAL,                       -- current mark at the action cycle
+    effective_stop REAL,                     -- _effective_stop() at that cycle
+    peak_premium_at_action REAL,
+    fill_price REAL,                         -- fill if the action sold/closed
+    contracts_affected REAL,
+    status_before TEXT,
+    status_after TEXT,
+    realized_pnl_increment REAL,             -- P&L booked by this action
+    notes TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mgmt_position_action
+  ON paper_management_actions(position_id, action_at);
+
 -- Daily watchlist — output of the premarket scanner.
 -- One row per scan date; current_watchlist() reads this to pick the runtime universe.
 CREATE TABLE IF NOT EXISTS daily_watchlist (
@@ -515,6 +540,14 @@ def _migrate_alerts_log(conn: sqlite3.Connection) -> None:
         ("time_to_mfe_session_sec", "REAL"),   # fire → session peak
         ("first_touch_session", "TEXT"),       # favorable|adverse|tie|flat within window
         ("would_stop_out_session", "INTEGER"),
+        # --- AI trader-vet (added 2026-06-23) ---
+        # Claude's take/pass verdict + reasoning on EVERY emitted signal (>=85),
+        # so the feed carries trader-style reasoning the user reads. Advisory
+        # while AI_GATE_BLOCKING=False — recorded, not (yet) gating.
+        ("ai_verdict", "TEXT"),                # 'TAKE' | 'SKIP' | 'WAIT' (raw model verdict)
+        ("ai_confidence", "INTEGER"),          # the vet's own 0-100 conviction
+        ("ai_reason", "TEXT"),                 # short plain-English rationale
+        ("ai_checked_at", "REAL"),             # unix ts the vet ran
     ]
     existing = {r[1] for r in conn.execute("PRAGMA table_info(alerts_log)").fetchall()}
     for name, sqltype in new_cols:
@@ -585,10 +618,34 @@ def _migrate_paper_positions(conn: sqlite3.Connection) -> None:
     engine but never touch paper_account, never notify, and are excluded
     from every entry-gate query. After ~2 weeks: per-gate counterfactual
     P&L ("the AI gate's skips avoided -$X") becomes a measured number.
+
+    Rich-record columns added 2026-06-23 (entry context + capture-ratio) —
+    all additive/nullable, no behavior change. See paper_management_actions
+    for the per-action log.
     """
     new_cols = [
         ("is_shadow", "INTEGER DEFAULT 0"),
         ("gate_tags", "TEXT"),      # JSON list of would-have-blocked reasons; [] = clean
+        # Rich per-trade record (2026-06-23). Entry context stamped at open;
+        # capture-ratio fields computed at close. All nullable -> existing rows
+        # backfill as NULL, no behavior change.
+        ("alert_id", "INTEGER"),               # fired alerts_log.id (distinct from trigger_ref)
+        ("iv_regime_at_fire", "TEXT"),
+        ("gex_sign_at_fire", "TEXT"),
+        ("vanna_posture_at_fire", "TEXT"),
+        ("vanna_net_vex_at_fire", "REAL"),
+        ("raw_confidence", "INTEGER"),
+        ("calibrated_confidence", "INTEGER"),
+        ("calibration_note", "TEXT"),
+        ("calibration_mode_at_fire", "TEXT"),  # 'legacy'|'honest' active at fire
+        ("ideal_base_hit_pnl", "REAL"),        # capture-ratio fields (set at close)
+        ("ideal_runner_pnl", "REAL"),
+        ("ideal_outcome_pnl", "REAL"),
+        ("base_hit_captured_pct", "REAL"),
+        ("total_capture_ratio", "REAL"),
+        ("exit_reason", "TEXT"),
+        ("final_premium", "REAL"),
+        ("last_quote_at", "REAL"),
     ]
     existing = {r[1] for r in conn.execute("PRAGMA table_info(paper_positions)").fetchall()}
     for name, sqltype in new_cols:
