@@ -30,6 +30,7 @@ from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 
 from lib.snapshots import connect
+from lib.win_criteria import win_status, is_graded
 
 
 def wilson_lb(wins: int, n: int, z: float = 1.96) -> float:
@@ -145,6 +146,66 @@ def verdict(n: int, avg_final: float, wlb: float) -> str:
     if n >= 30 and avg_final >= 5 and wlb >= 40:
         return "PROVEN"
     return "WATCH"
+
+
+def playable_win_report(since_ts: float | None, ticker: str | None) -> None:
+    """Scoreboard on the CANONICAL win metric: playable +20% contract-price gain.
+
+    Win = option premium peaked >= +20% within the tradeable window AND price did
+    not go adverse/stop first (lib.win_criteria.win_status). Only rows with a
+    trusted premium stamp (yf/yf_alt) are gradeable — the rest are 'ungraded'
+    (excluded, never counted as losses). This is the metric the system grades on
+    now; 'hit_target' below is the legacy underlying-target proxy, kept for
+    contrast.
+    """
+    where = ["status in ('hit_target','expired')",
+             f"not (setup_type='failed_break' and fired_at < {FAILED_BREAK_FIX_TS})"]
+    args: list = []
+    if since_ts:
+        where.append("fired_at >= ?"); args.append(since_ts)
+    if ticker:
+        where.append("ticker = ?"); args.append(ticker.upper())
+    sql = f"""select setup_type, direction, confidence, raw_confidence,
+                     option_premium_at_fire, option_premium_peak, option_premium_source,
+                     first_touch_session, would_stop_out_session, first_touch, would_stop_out
+              from alerts_log where {' and '.join(where)}"""
+    with connect() as c:
+        rows = [dict(r) for r in c.execute(sql, args).fetchall()]
+    for r in rows:
+        r["win"] = win_status(r)
+    graded = [r for r in rows if r["win"] is not None]
+    if not graded:
+        print("\nNo premium-graded rows for playable-win (no trusted option premium stamped).")
+        return
+
+    def bucket(cf):
+        if cf < 85: return "<85"
+        if cf < 90: return "85-89"
+        if cf < 95: return "90-94"
+        if cf < 100: return "95-99"
+        return "100"
+
+    print(f"\n{'='*8} PLAYABLE WIN (>=20% contract gain, session-capped) {'='*8}")
+    print(f"resolved={len(rows)}  premium-graded={len(graded)}  ungraded={len(rows)-len(graded)} "
+          f"({(len(rows)-len(graded))/len(rows)*100:.0f}% blind)")
+    wins = sum(1 for r in graded if r["win"])
+    print(f"overall playable-win rate: {wins/len(graded)*100:.0f}%  ({wins}/{len(graded)})")
+    # correlation: does confidence rank the new metric?
+    cf = [r["confidence"] for r in graded]; w = [1 if r["win"] else 0 for r in graded]
+    n = len(graded); mc = sum(cf)/n; mw = sum(w)/n
+    cov = sum((a-mc)*(b-mw) for a, b in zip(cf, w))
+    sc = math.sqrt(sum((a-mc)**2 for a in cf)); sw = math.sqrt(sum((b-mw)**2 for b in w))
+    if sc and sw:
+        print(f"corr(confidence, playable_win) = {cov/(sc*sw):+.3f}  "
+              f"(if this isn't clearly positive, the score doesn't rank wins)")
+
+    g: dict = defaultdict(list)
+    for r in graded: g[bucket(r["confidence"])].append(r)
+    print(f"\n{'band':<8}{'n':>5}{'playable_win%':>15}")
+    for b in ["<85", "85-89", "90-94", "95-99", "100"]:
+        v = g.get(b)
+        if not v: continue
+        print(f"{b:<8}{len(v):>5}{sum(1 for r in v if r['win'])/len(v)*100:>14.0f}%")
 
 
 def main():
@@ -292,6 +353,9 @@ def main():
         sd = f"{r['setup_type']} {r['direction']}"
         strike = f"{r['target_strike']:.1f}" if r['target_strike'] else "-"
         print(f"{dt:<18}{r['ticker']:<8}{sd:<26}{r['confidence']:<6}{strike:<10}{r['current_return_pct']*100:+.1f}")
+
+    # Canonical win metric (playable +20% contract gain) — the one we grade on now.
+    playable_win_report(since_ts, args.ticker)
 
     print("\nDone. Re-run anytime to refresh.")
 
