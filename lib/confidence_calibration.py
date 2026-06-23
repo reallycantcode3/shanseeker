@@ -24,8 +24,30 @@ Re-derive: when sample grows, re-run analyze_alerts.py and update these tables.
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+
+
+# ---- calibration mode (2026-06-22) ----------------------------------------
+# 'legacy' — the offset stack below (setup/ticker/hour/vanna/gex/regime).
+# 'honest' — offsets DISABLED; calibrated confidence == raw detector score
+#            (still clamped, and the wall_rejection-vs-trend safety cap still
+#            applies). Chosen after grading every fire on the canonical metric
+#            (playable +20% contract gain, lib/win_criteria):
+#              corr(calibrated_conf, win) = -0.11   <- the offsets ANTI-rank
+#              corr(raw_conf,        win) = -0.05   <- raw is merely uninformative
+#            i.e. the offsets actively push confidence the wrong way. 'honest'
+#            stops that harm. Regime-fit was NOT added back as an offset because
+#            it does not discriminate the metric either (every gex_sign x
+#            direction cell sits at the ~22% base rate, corr -0.04) — adding it
+#            would be overfitting noise.
+#
+# NOTE: confidence gates live firing (FIRE_CONFIDENCE_THRESHOLD=85,
+# AUTO_PAPER_CONFIDENCE=95), so flipping this changes which alerts fire. Default
+# stays 'legacy' so nothing changes until you opt in and RESTART the collector.
+# Override via env MIMIR_CALIBRATION_MODE=honest, or edit this constant.
+CALIBRATION_MODE = os.environ.get("MIMIR_CALIBRATION_MODE", "legacy").strip().lower()
 
 
 # Setup x direction: based on final-return expectancy.
@@ -220,6 +242,12 @@ def calibrate(
         except Exception:
             pass
 
+    # Honest mode: disable the (anti-correlated) offset stack — confidence rides
+    # on the raw detector score. The safety cap below still applies.
+    if CALIBRATION_MODE == "honest":
+        setup_o = ticker_o = hour_o = vanna_o = gex_o = regime_o = 0
+        regime_label = ""
+
     total = (raw_confidence + setup_o + ticker_o + hour_o
               + vanna_o + gex_o + regime_o)
 
@@ -237,6 +265,7 @@ def calibrate(
 
     return calibrated, {
         "raw": raw_confidence,
+        "mode": CALIBRATION_MODE,
         "setup_offset": setup_o,
         "ticker_offset": ticker_o,
         "hour": hour,
