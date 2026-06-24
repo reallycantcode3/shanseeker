@@ -2952,7 +2952,11 @@ def _sidebar_lifecycle_for(ticker: str, setup_type: str, direction: str):
         if sys_state == LOOKING_TO_ENTER:
             return _make("looking_to_enter", "Looking to enter", "📍", "#9d80ff", aid, u_state)
         if sys_state == APPROACHING_TARGET:
-            return _make("approaching_target", "Looking to close", "🎯", "#e0a52b", aid, u_state)
+            # "Near target" not "Looking to close": this branch only renders when
+            # user_state != entered (the ENTERED override above returns "In trade"),
+            # so it always describes a signal NOT in a tracked position — "close"
+            # wrongly implied an open position to exit (2026-06-23 fix).
+            return _make("approaching_target", "Near target", "🎯", "#e0a52b", aid, u_state)
         if sys_state == HIT_TARGET:
             return _make("hit_target", "Hit target", "🎯", "#78e68c", aid, u_state)
         if sys_state == INVALIDATED:
