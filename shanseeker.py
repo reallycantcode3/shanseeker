@@ -42,15 +42,17 @@ from lib.trade_picker import pick_contract
 # which only fires at lower conf anyway; loss is small.
 FIRE_CONFIDENCE_THRESHOLD = 85
 
-# Auto-paper threshold — every fire above this goes into the auto-paper track.
-# 90 → 95 (2026-06-10 evening, per Shan): real money-track trades only the
-# very highest-conviction fires, on a fresh $1000 ledger. HONESTY NOTE: the
-# session-capped backtest graded 95-100 NEGATIVE (-0.59% avg final, n=124)
-# while 90-94 was the best band (+0.22%, edge 2.04) — so this is explicitly
-# a live test of whether the saturated-score band deserves its confidence.
-# The 85-94 bands keep being measured via shadow positions (tagged
-# conf_below_auto), so the comparison stays a single query.
-AUTO_PAPER_CONFIDENCE = 95
+# Auto-paper threshold — every CONFIRMED fire at/above this auto-papers 1 contract.
+# 95 → 85 (2026-06-23, per Shan: "take more trades"). Now == FIRE_CONFIDENCE_THRESHOLD,
+# so Mimir paper-trades every confirmed signal it emits. Data-backed, not just volume:
+# on the playable +20% win metric (lib/win_criteria) the 85-89 band was the BEST
+# (46% vs 90-94=34%, 95-99=31%, 100=33%; n=241 graded), and corr(confidence,outcome)
+# is ~0 — so lowering the bar adds trades WITHOUT lowering quality. Hard risk rails
+# still throttle the count (confirm-gate, same-direction-open, cooldown, $300/10%-book
+# cap). The AI trader-vet runs ADVISORY on all of these (AI_GATE_BLOCKING=False);
+# flipping it to blocking (Phase 5) is the future selectivity layer. Dial to 90 for
+# a moderate increase instead of taking every signal.
+AUTO_PAPER_CONFIDENCE = 85
 
 # AI gate TAKE confidence floor (2026-06-10). confluence_gate's contract was
 # always "trade iff verdict=TAKE AND confidence >= floor" but the floor was
