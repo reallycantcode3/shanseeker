@@ -201,6 +201,21 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         premium, premium_src = current_option_premium_with_source(
             client, sym, spot_for_fallback=s.spot_price, iv_for_fallback=0.30,
         )
+        # PREMIUM STAMP for grading (2026-06-24) — stamp ANY resolved premium
+        # (yf/yf_alt/bs) onto the alert HERE, before the yf-only TRADE gate below.
+        # Every fire path (main, displacement, fire-on-confirm) reaches this, so
+        # it's the single place that fixes coverage: displacement fires
+        # (disp_retrace_15m/1h, ~580 fires) were 0% graded because no path
+        # stamped them. Best-effort; never blocks the trade decision.
+        if sid is not None and premium and premium > 0:
+            try:
+                from lib.snapshots import stamp_option_premium_at_fire
+                stamp_option_premium_at_fire(
+                    int(sid), option_symbol=sym, premium=premium, source=premium_src,
+                    strike=idea.suggested_strike, is_call=is_call,
+                    dte=(expiry - date.today()).days)
+            except Exception as _e:
+                log.debug("    premium stamp failed for #%s: %s", sid, _e)
         # ENTRY REQUIRES A REAL QUOTE (2026-06-10). 'yf_alt' prices a
         # DIFFERENT expiry (its extra time value means we'd "buy" the wrong
         # contract's premium and grade P&L against it) and 'bs' is synthetic.
