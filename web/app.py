@@ -143,6 +143,34 @@ def _history_provider(ticker: str):
 
 def _analysis_summary(ticker: str, history_minutes: int = 30) -> dict | None:
     raw_snap = latest_snapshot(ticker)
+    # Freshness guard (2026-06-24): latest_snapshot() returns the most recent row
+    # at ANY age. A just-added / under-polled ticker (before its first fresh poll)
+    # can return a PRIOR-session snapshot and we'd present it as the live board —
+    # the ASTS bug (showed spot $91.98 / walls 80-120 from 2026-06-11 while ASTS
+    # actually traded ~$69 on 06-24). Only withhold when the snapshot is stale AND
+    # its spot no longer matches an independent live quote, so normal overnight /
+    # weekend viewing (price effectively unchanged) still renders.
+    if raw_snap is not None:
+        try:
+            from datetime import datetime as _dtg
+            _age = time.time() - _dtg.fromisoformat(raw_snap.as_of.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            _age = 0.0
+        if _age > 1800:  # >30 min (watched names poll ~1/min in RTH, so this is off-session/under-polled)
+            _live = None
+            try:
+                from lib.live_quote import get_live_quote
+                _lq = get_live_quote(ticker)
+                _live = _lq.price if _lq else None
+            except Exception:
+                _live = None
+            _diverged = (_live and raw_snap.spot_price
+                         and abs(raw_snap.spot_price - _live) / _live > 0.04)
+            if _diverged or (_live is None and _age > 86400):
+                app.logger.warning(
+                    "stale GEX withheld for %s: snapshot spot=%.2f age=%.0fmin vs live=%s",
+                    ticker, raw_snap.spot_price or 0, _age / 60, _live)
+                return None
     snap = filter_to_weekly(raw_snap)
     if not snap or not snap.strikes:
         return None
