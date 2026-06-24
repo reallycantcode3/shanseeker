@@ -43,11 +43,15 @@ from typing import Optional
 #            direction cell sits at the ~22% base rate, corr -0.04) — adding it
 #            would be overfitting noise.
 #
-# NOTE: confidence gates live firing (FIRE_CONFIDENCE_THRESHOLD=85,
-# AUTO_PAPER_CONFIDENCE=95), so flipping this changes which alerts fire. Default
-# stays 'legacy' so nothing changes until you opt in and RESTART the collector.
-# Override via env MIMIR_CALIBRATION_MODE=honest, or edit this constant.
-CALIBRATION_MODE = os.environ.get("MIMIR_CALIBRATION_MODE", "legacy").strip().lower()
+# DEFAULT FLIPPED TO 'honest' (2026-06-24) after the full analysis confirmed
+# confidence is INVERTED on the playable-win metric (graded WR by band, mean-of-
+# day-means over 11 days: 85-89=29.8% > 90-94=15.9% > 95-99=14.5% > 100=9.7%).
+# The legacy offset stack is anti-correlated with edge, so we neutralize it:
+# 'honest' makes calibrated == raw detector score (the wall-rejection safety cap
+# still applies). Confidence gates live firing (FIRE_CONFIDENCE_THRESHOLD=85,
+# AUTO_PAPER_CONFIDENCE=85), so this changes which alerts fire — RESTART the
+# collector after changing. Set env MIMIR_CALIBRATION_MODE=legacy to revert.
+CALIBRATION_MODE = os.environ.get("MIMIR_CALIBRATION_MODE", "honest").strip().lower()
 
 
 # Setup x direction: based on final-return expectancy.

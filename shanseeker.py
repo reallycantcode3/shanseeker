@@ -86,6 +86,17 @@ SUPPRESS_FIRE_PAIRS: set[tuple[str, str]] = {
     ("flip_proximity", "bearish"),
 }
 
+# Proven day-robust LOSERS (2026-06-24 full analysis, playable +20% win metric):
+# keep FIRING them (broad feed for Shan + continued measurement) but do NOT let
+# Mimir auto-paper them — now that AUTO_PAPER=85 they'd otherwise be live paper
+# losses. Distinct from SUPPRESS_FIRE_PAIRS (which blocks the fire entirely).
+AUTO_PAPER_EXCLUDE_PAIRS: set[tuple[str, str]] = {
+    ("failed_break", "bullish"),     # 12.4% graded over 11 distinct days
+    ("pin_magnet", "bearish"),       # 0 wins / 11, across 5 days
+    ("level_rejection", "bullish"),  # 0 wins / 13
+    ("level_rejection", "bearish"),
+}
+
 ET = zoneinfo.ZoneInfo("America/New_York")
 log = logging.getLogger("mimir")
 
@@ -263,6 +274,12 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         if s.confidence < AUTO_PAPER_CONFIDENCE:
             shadow_tags.append("conf_below_auto")
             blocking_tags.append("conf_below_auto")
+        # Proven day-robust loser → block the REAL entry, still open a shadow so
+        # we keep measuring it (2026-06-24). Tag goes on both so the shadow
+        # counterfactual stays attributable.
+        if (s.setup_type, s.direction) in AUTO_PAPER_EXCLUDE_PAIRS:
+            shadow_tags.append("proven_loser")
+            blocking_tags.append("proven_loser")
 
         # AI confluence gate — consulted at/above AI_GATE_EVAL_MIN_CONF only
         # (cost control: keeps AI call volume flat after AUTO_PAPER dropped
