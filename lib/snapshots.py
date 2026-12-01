@@ -1052,9 +1052,11 @@ def log_pushed_alert(
         if setup_type != "big_print":
             same_idea = c.execute(
                 """SELECT id FROM alerts_log
-                   WHERE ticker = ? AND direction = ? AND setup_type != 'big_print'
+                   WHERE ticker = ? AND setup_type != 'big_print'
                    AND fired_at >= ?""",
-                (ticker.upper(), direction, now - IDEA_DEDUP_MIN * 60),
+                # A2-4: either direction. A same-ticker fire in the last 30 min
+                # blocks both repeats and opposite-direction flips.
+                (ticker.upper(), now - IDEA_DEDUP_MIN * 60),
             ).fetchone()
             if same_idea:
                 return None
@@ -1075,7 +1077,7 @@ def log_pushed_alert(
 
 # ---------- setup_candidates: watching -> fired -> dropped lifecycle ----------
 
-IDEA_DEDUP_MIN = 30          # A6: same ticker+direction within 30 min = same idea
+IDEA_DEDUP_MIN = 30          # A6/A2-4: one alert per ticker per 30 min (no repeats, no flips)
 WATCH_THRESHOLD = 60         # below this we don't even log
 FIRE_THRESHOLD = 75          # >= this triggers the actual alert
 STALE_SECONDS = 30 * 60      # not re-seen for 30 min -> dropped
@@ -1161,9 +1163,11 @@ def upsert_candidate(
                       confirm_first_touch, confirm_anchor_spot, last_seen
                  FROM setup_candidates
                 WHERE ticker=? AND setup_type=? AND direction=?
-                  AND COALESCE(target_strike,-1)=COALESCE(?,-1)
                 ORDER BY last_seen DESC LIMIT 1""",
-            (ticker.upper(), setup_type, direction, target_strike),
+            # A2-3 (2026-12-01): key is (ticker, setup, direction) within the
+            # session. Float targets recomputed every cycle used to spawn a new
+            # row per cycle, so those setups could never confirm.
+            (ticker.upper(), setup_type, direction),
         ).fetchone()
 
         # A1 (2026-12-01): a watching row only continues if it was seen
@@ -1244,14 +1248,14 @@ def upsert_candidate(
             c.execute(
                 """UPDATE setup_candidates
                       SET last_seen=?, current_conf=?, max_conf_seen=?,
-                          cycles_seen=cycles_seen+1, raw_conf=?,
+                          cycles_seen=cycles_seen+1, raw_conf=?, target_strike=?,
                           calibration_note=?, vanna_agreement=?,
                           current_spot=?, conf_history_json=?,
                           confirm_state=?, confirm_fav_pct=?, confirm_adv_pct=?,
                           confirm_first_touch=?, confirm_anchor_spot=?,
                           confirmed_at=COALESCE(confirmed_at, ?)
                     WHERE id=?""",
-                (now, current_conf, new_max, raw_conf, calibration_note,
+                (now, current_conf, new_max, raw_conf, target_strike, calibration_note,
                  vanna_agreement, spot, json.dumps(hist),
                  state, new_fav, new_adv, first_touch, new_anchor, confirmed_at,
                  existing["id"]),

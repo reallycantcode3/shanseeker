@@ -148,6 +148,7 @@ _STALE_SINCE: dict[int, float] = {}  # position_id → first stale-cycle timesta
 # on names it never alerted (e.g. MSFT) 400 forever. Stop asking after this
 # many consecutive failures; the live-quote ratchet maintains the peak.
 PEAK_FAIL_GIVEUP = 5
+USE_BULLFLOW_PEAK = False   # A2-1: live-quote peaks only
 _PEAK_FAIL_COUNT: dict[str, int] = {}   # symbol → consecutive peak-fetch failures
 
 # ─── Runner mode (NEW 2026-06-08) ───
@@ -1349,7 +1350,11 @@ def update_open_positions(client) -> dict:
                 # few consecutive failures stop asking; the current-quote
                 # ratchet below keeps the peak honest.
                 fetched_peak = 0.0
-                if _PEAK_FAIL_COUNT.get(row["symbol"], 0) < PEAK_FAIL_GIVEUP:
+                # A2-1 (2026-12-01): Bullflow peakReturn is OFF. Its "peak since
+                # open" booked fake +25..+94% peaks on ~1/3 of paper trades within
+                # 60 s (entries are priced on the live mid). The peak now
+                # ratchets only from live quotes (step 2 below).
+                if USE_BULLFLOW_PEAK and _PEAK_FAIL_COUNT.get(row["symbol"], 0) < PEAK_FAIL_GIVEUP:
                     try:
                         pk = client.peak_return(
                             sym=row["symbol"], old_price=row["entry_premium"],
@@ -1551,7 +1556,8 @@ def update_open_positions(client) -> dict:
                 # price trades through it (peak >= level). Touch-fills are the
                 # standard optimistic limit-order assumption; realistic_t1
                 # already discounts the raw target by REALISTIC_FRACTION.
-                if fresh["status"] == "open" and peak >= fresh["realistic_t1"]:
+                # A2-1: T1 triggers on the LIVE quote reaching it, not on a peak.
+                if fresh["status"] == "open" and current >= fresh["realistic_t1"]:
                     _close_position_partial(c, fresh, fresh["realistic_t1"], "T1", now,
                                             action_type="T1_partial",
                                             trigger_reason=f"peak ${peak:.2f} >= realistic_t1 ${fresh['realistic_t1']:.2f}",

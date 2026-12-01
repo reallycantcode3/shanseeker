@@ -260,6 +260,19 @@ def _detect_level_rejection(a: GexAnalysis, alerts: Optional[list[dict]],
         reasons.append(f"Flow agrees: {flow['aligned_count']} {direction} alerts "
                        f"(qscore {flow['aligned_score']:.1f}{gtag})")
 
+    # A2-2 (2026-12-01): the target is the NEXT key level in the trade
+    # direction (beyond the rejected cluster), not the rejected level itself,
+    # which sits behind the entry and graded every fire as an instant "hit".
+    if direction == "bearish":
+        ahead = [l for l in levels if l.dist_bps <= -25]
+        target_level = max(ahead, key=lambda l: l.dist_bps) if ahead else None
+    else:
+        ahead = [l for l in levels if l.dist_bps >= 25]
+        target_level = min(ahead, key=lambda l: l.dist_bps) if ahead else None
+    if target_level is None:
+        return []   # no level to aim at = no trade
+    reasons.append(f"Target: next level {target_level.name} ${target_level.price:.2f}")
+
     # Cap and emit. Horizon is intraday — rejection plays are 0DTE or this-week.
     horizon = "0dte" if abs(primary.dist_bps) <= 15 else "weekly"
     thesis = (f"{a.ticker} REJECTION {direction.upper()} at {primary.name} "
@@ -271,7 +284,7 @@ def _detect_level_rejection(a: GexAnalysis, alerts: Optional[list[dict]],
         direction=direction,
         horizon=horizon,
         confidence=min(100, score),
-        target_strike=primary.price,
+        target_strike=target_level.price,
         spot_price=a.spot_price,
         thesis=thesis,
         reasons=reasons,
@@ -1135,6 +1148,11 @@ def _detect_swing_accumulation(a: GexAnalysis, swing: Optional[GexDynamics],
 
 # ---------- flow helpers ----------
 
+# A2-5: flow allowed into the directional read.
+FLOW_INDEX_EXCLUDE = {"SPY", "QQQ", "IWM", "SPX", "SPXW", "XSP", "NDX", "RUT", "DIA"}
+FLOW_MAX_DTE = 7
+
+
 def _flow_summary(alerts: Optional[list[dict]], direction: Optional[str]) -> dict:
     """Summarize flow alerts for a ticker, with backtest-derived quality weights.
 
@@ -1160,6 +1178,13 @@ def _flow_summary(alerts: Optional[list[dict]], direction: Optional[str]) -> dic
         prem = float(a.get("alert_premium") or 0)
         cls = classify_alert(a)
         w = cls["weight"]
+        # A2-5 (2026-12-01): index flow (mostly hedging; pointed the wrong way
+        # in the data) and prints over 7 DTE (no information) are left out of
+        # the directional read.
+        _und = str(a.get("underlying") or a.get("ticker") or "").upper()
+        _dte = cls.get("dte")
+        if _und in FLOW_INDEX_EXCLUDE or (_dte is not None and _dte > FLOW_MAX_DTE):
+            continue
         if cls["tier"] == "grenade":
             grenade_c += 1
         elif cls["tier"] == "noise":
