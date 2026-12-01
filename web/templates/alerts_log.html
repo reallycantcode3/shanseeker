@@ -220,11 +220,12 @@
             <div>
               <div class="ad-h">Checklist</div>
               {% if r.checklist %}
-                {% for k in ['pa','regime','location','flow'] %}
+                {% for k in ['pa','regime','location','flow','adr'] %}
                   <span class="ad-ck {{ 'ok' if r.checklist.get(k) else 'no' }}">{{ k }} {{ '✓' if r.checklist.get(k) else '✗' }}</span>
                 {% endfor %}
                 <div class="muted">regime {{ r.checklist.regime_note }}{% if r.checklist.location_note %} · at {{ r.checklist.location_note }}{% endif %}</div>
                 <div class="muted">flow: {{ r.checklist.flow_note }}</div>
+                {% if r.checklist.adr_note %}<div class="muted">{{ r.checklist.adr_note }}</div>{% endif %}
               {% else %}<span class="muted">—</span>{% endif %}
             </div>
             <div>

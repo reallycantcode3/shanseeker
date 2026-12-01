@@ -184,6 +184,12 @@ class ChartRead:
     last_bar_high: Optional[float] = None   # B5: last CLOSED RTH 5m bar
     last_bar_low: Optional[float] = None
     last_bar_close: Optional[float] = None
+    # ADR (2026-12-01, Shan): 14-day average daily range; lines at today's open +/- ADR/2.
+    adr: Optional[float] = None
+    adr_upper: Optional[float] = None
+    adr_lower: Optional[float] = None
+    adr_state: str = ""            # 'above' | 'below' | '' (clean-close break still holding)
+    adr_note: str = ""
 
     # Combined read
     read_lines: list[str] = field(default_factory=list)
@@ -409,6 +415,38 @@ def analyze_chart(ticker: str, force_refresh: bool = False) -> Optional[ChartRea
             elif body < 0.3:
                 last_candle_state = "indecision"
 
+    # ADR (2026-12-01, Shan): "need a clean close above upper ADR for calls,
+    # below lower ADR for puts". ADR = mean high-low of the last 14 COMPLETED
+    # days; lines = today's RTH open +/- ADR/2. adr_state is 'above' / 'below'
+    # once a closed RTH 5m bar closed beyond the line with a body >= 60% of
+    # its range, and the latest closed bar is still beyond it.
+    adr = adr_upper = adr_lower = None
+    adr_state, adr_note = "", ""
+    try:
+        done = [b for b in daily_bars if b.t.date() < datetime.now(ET).date()]
+        if len(done) >= 14:
+            adr = sum(b.h - b.l for b in done[-14:]) / 14
+        rth_today = [b for b in m5_bars if b.t.date() == datetime.now(ET).date()
+                     and (9, 30) <= (b.t.hour, b.t.minute) < (16, 0)]
+        if adr and rth_today:
+            day_open = rth_today[0].o
+            adr_upper, adr_lower = day_open + adr / 2, day_open - adr / 2
+            def _clean(b, up):
+                rng = b.h - b.l
+                if rng <= 0 or abs(b.c - b.o) / rng < 0.60:
+                    return False
+                return (b.c > adr_upper and b.c > b.o) if up else (b.c < adr_lower and b.c < b.o)
+            if _closed:
+                last_c = _closed[-1].c
+                if last_c > adr_upper and any(_clean(b, True) for b in _closed):
+                    adr_state = "above"
+                elif last_c < adr_lower and any(_clean(b, False) for b in _closed):
+                    adr_state = "below"
+            adr_note = (f"ADR {adr:.2f} | upper {adr_upper:.2f} / lower {adr_lower:.2f}"
+                        + (f" | clean close {adr_state}" if adr_state else " | inside ADR"))
+    except Exception:
+        pass
+
     # Build read lines
     lines = []
     if ema_stack and trend != "sideways":
@@ -494,6 +532,8 @@ def analyze_chart(ticker: str, force_refresh: bool = False) -> Optional[ChartRea
         last_bar_high=(_closed[-1].h if len(_closed) >= 1 else None),
         last_bar_low=(_closed[-1].l if len(_closed) >= 1 else None),
         last_bar_close=(_closed[-1].c if len(_closed) >= 1 else None),
+        adr=adr, adr_upper=adr_upper, adr_lower=adr_lower,
+        adr_state=adr_state, adr_note=adr_note,
         read_lines=lines,
         summary=summary,
     )

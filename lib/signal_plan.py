@@ -167,11 +167,19 @@ def checklist(setup_type: str, direction: str, entry: float, analysis, chart_rea
     except Exception:
         pass
 
+    # ADR rule (2026-12-01, Shan): calls need a clean close ABOVE the upper ADR
+    # line, puts a clean close BELOW the lower one. Required to be SHOWN; it
+    # does not change the score (so quiet data shows what the rule adds).
+    adr_state = (getattr(chart_read, "adr_state", "") or "") if chart_read is not None else ""
+    adr_ok = (direction == "bullish" and adr_state == "above") or              (direction == "bearish" and adr_state == "below")
+    adr_note = (getattr(chart_read, "adr_note", "") or "no ADR") if chart_read is not None else "no ADR"
+
     votes = int(regime_ok) + int(location_ok) + int(flow_ok)
     conf = (70 + 10 * votes) if pa else 0
     return {
         "pa": pa, "regime": regime_ok, "location": location_ok, "flow": flow_ok,
         "regime_note": regime or "unknown", "location_note": location_note, "flow_note": flow_note,
+        "adr": adr_ok, "adr_note": adr_note,
         "votes": votes, "confidence": conf,
     }
 
@@ -179,7 +187,8 @@ def checklist(setup_type: str, direction: str, entry: float, analysis, chart_rea
 def checklist_line(c: dict) -> str:
     mark = lambda b: "Y" if b else "-"
     return (f"Checklist PA {mark(c.get('pa'))} | regime {mark(c.get('regime'))} ({c.get('regime_note')}) | "
-            f"location {mark(c.get('location'))} {c.get('location_note') or ''} | flow {mark(c.get('flow'))}")
+            f"location {mark(c.get('location'))} {c.get('location_note') or ''} | flow {mark(c.get('flow'))} | "
+            f"ADR {mark(c.get('adr'))} ({c.get('adr_note')})")
 
 
 def plan_line(p: dict) -> str:
@@ -215,4 +224,6 @@ def signal_tag(direction: str, plan: dict, chart_read) -> tuple[str, str]:
 def visibility(checklist_d: dict, plan: dict) -> str:
     votes = (checklist_d or {}).get("votes", 0)
     rr = (plan or {}).get("rr")
-    return "shown" if (votes >= SHOW_MIN_VOTES and rr is not None and rr >= SHOW_MIN_RR) else "quiet"
+    adr_ok = bool((checklist_d or {}).get("adr"))   # required (Shan 2026-12-01)
+    return "shown" if (votes >= SHOW_MIN_VOTES and adr_ok
+                       and rr is not None and rr >= SHOW_MIN_RR) else "quiet"

@@ -44,7 +44,8 @@ class KeyLevel:
 PREMIUM_NAMES = {"PDH", "PDL", "PMH", "PML", "+GEX wall", "-GEX wall",
                  "Call wall", "Put wall", "VWAP",
                  # Levels v2 (2026-12-01): day extremes + the Heatseeker map
-                 "Today H", "Today L", "King", "Floor", "Ceiling", "Gatekeeper"}
+                 "Today H", "Today L", "King", "Floor", "Ceiling", "Gatekeeper",
+                 "ADR High", "ADR Low"}
 
 # Levels v2: GEX nodes are ranked by ABSOLUTE size against the ticker's own book.
 NODE_WINDOW_PCT = 3.0        # only nodes within +/-3% of spot
@@ -83,6 +84,8 @@ def build_key_levels(
             ("PDL",     "pdl",        "prior day low"),
             ("PMH",     "pmh",        "premarket high"),
             ("PML",     "pml",        "premarket low"),
+            ("ADR High", "adr_upper", "open + ADR/2 (usual topping range)"),
+            ("ADR Low",  "adr_lower", "open - ADR/2 (usual bottoming range)"),
         ]:
             lvl = _level(name, getattr(chart_read, attr, None), spot, "session", note)
             if lvl: out.append(lvl)
