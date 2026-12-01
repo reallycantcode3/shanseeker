@@ -667,7 +667,7 @@ def _history_provider(ticker: str):
 
 
 # A5 (2026-12-01): education time rules, applied to EVERY fire path.
-NO_FIRE_WINDOWS_ET = ((930, 1015), (1200, 1330))   # opening drive, lunch
+NO_FIRE_WINDOWS_ET = ((930, 1015),)   # opening drive (lunch block dropped 12-01 per Shan: data weakened it)
 ZERO_DTE_LAST_FIRE_HHMM = 1500                      # no 0DTE signals after 15:00
 
 
