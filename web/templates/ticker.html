@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ ticker }} — Mimir{% endblock %}
+{% block title %}{{ ticker }} — ShanSeeker{% endblock %}
 {% block content %}
 
 <!-- ============ AI EXPLAIN (Claude plain-English read) ============ -->
@@ -8,7 +8,7 @@
     <div style="font-weight:700; font-size:13px;">🧠 Explain {{ ticker }} <span class="muted" style="font-weight:400; font-size:11px;">— Claude's plain-English read of the live setup</span></div>
     <div style="display:flex; gap:6px;">
       <button class="ai-btn" id="ai-explain-btn" onclick="explainTicker()">Explain this</button>
-      <button class="ai-btn ai-btn-rod" id="ai-rod-btn" onclick="askMimirRestOfDay()" title="Mid-session rest-of-day analysis with road map + bull/bear cases">🤖 Ask Mimir</button>
+      <button class="ai-btn ai-btn-rod" id="ai-rod-btn" onclick="askMimirRestOfDay()" title="Mid-session rest-of-day analysis with road map + bull/bear cases">🤖 Ask ShanSeeker</button>
     </div>
   </div>
   <div id="ai-explain-output" class="ai-explain-output" style="display:none;"></div>
@@ -70,7 +70,7 @@ async function explainTicker() {
   btn.disabled = false; btn.textContent = orig;
 }
 
-// Rest-of-day analysis — the longer, structured "Mimir" call
+// Rest-of-day analysis — the longer, structured "ShanSeeker" call
 async function askMimirRestOfDay() {
   const btn = document.getElementById('ai-rod-btn');
   const out = document.getElementById('ai-rod-output');
@@ -78,7 +78,7 @@ async function askMimirRestOfDay() {
   btn.disabled = true; const orig = btn.textContent;
   btn.textContent = '⏳ thinking…';
   out.style.display = 'block';
-  out.textContent = 'Mimir is reading the board…';
+  out.textContent = 'ShanSeeker is reading the board…';
   meta.style.display = 'none';
   try {
     const r = await fetch('/api/ai/rest-of-day/{{ ticker }}', {method: 'POST'});

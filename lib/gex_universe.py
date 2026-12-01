@@ -91,6 +91,11 @@ GEX_CORE = _dedup([
     "CAT", "BA", "XOM", "F",
 ])
 
+# 2026-12-01 (Shan): every scope = the Skylit watchlist universe.
+from .config import BASE_WATCHLIST as _SHAN_UNIVERSE
+GEX_CORE = list(_SHAN_UNIVERSE)
+GEX_UNIVERSE = list(_SHAN_UNIVERSE)
+
 SCOPES = {
     "core": GEX_CORE,
     "universe": GEX_UNIVERSE,

@@ -172,13 +172,17 @@ def resolve_symbol(ticker: str, client=None,
 #
 # The actual runtime list comes from `current_watchlist()` which prefers
 # today's premarket-scan picks if available.
-BASE_WATCHLIST = [
-    "SPY", "QQQ", "IWM",
-    "AAPL", "AMZN", "GOOGL", "META",
-    "NVDA", "TSLA", "AVGO",
-    "COIN", "MSTR",
-    "PLTR", "HOOD",
+# 2026-12-01 (Shan): the ShanSeeker universe = his Skylit watchlist "Shan"
+# (49 names, snapshot from VPS george-shadow shadow.db meta atlas_read._lists.Shan)
+# plus SPY + QQQ as index references. Does NOT auto-follow Skylit edits.
+SKYLIT_WATCHLIST = [
+    "AAPL", "TSLA", "SPCX", "NOW", "RKLB", "RIVN", "PLTR", "ORCL", "NVDA", "MU",
+    "ONDS", "MSFT", "META", "INTC", "HOOD", "ASTS", "C", "JPM", "UBER", "GOOGL",
+    "AMZN", "WMT", "SHOP", "SBUX", "NFLX", "NBIS", "IREN", "BA", "FIG", "SMCI",
+    "CRWV", "FSLR", "HIMS", "DAL", "AAL", "UNH", "AFRM", "PANW", "GME", "AAOI",
+    "IBIT", "AVGO", "BRZE", "CHWY", "OSCR", "RBLX", "CNC", "MRNA", "TGT",
 ]
+BASE_WATCHLIST = ["SPY", "QQQ"] + SKYLIT_WATCHLIST
 
 WATCHLIST = {
     "daytrade": BASE_WATCHLIST,
@@ -208,11 +212,7 @@ def current_watchlist() -> list[str]:
                 "SELECT tickers_json FROM daily_watchlist WHERE date_str = ?",
                 (today_str,),
             ).fetchone()
-        if row and row["tickers_json"]:
-            import json
-            tickers = json.loads(row["tickers_json"])
-            if isinstance(tickers, list) and len(tickers) > 0:
-                base = [t.upper() for t in tickers]
+        # 2026-12-01: premarket-scan picks no longer replace the universe.
         if not base:
             base = list(BASE_WATCHLIST)
         # Union manual_tickers for today

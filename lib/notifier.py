@@ -157,7 +157,7 @@ def _setup_embed(*, ticker: str, setup_type: str, direction: str,
         "color": color,
         "fields": fields,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "footer": {"text": "Mimir · not financial advice · forward-tracked"},
+        "footer": {"text": "ShanSeeker · not financial advice · forward-tracked"},
     }
 
 
@@ -206,7 +206,7 @@ def _approach_embed(*, ticker: str, setup_type: str, direction: str,
             {"name": "Vol", "value": f"{vol_ratio:.1f}× avg", "inline": True},
         ],
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "footer": {"text": "Mimir · pre-trigger heads-up"},
+        "footer": {"text": "ShanSeeker · pre-trigger heads-up"},
     }
 
 
@@ -269,8 +269,8 @@ def notify_setup_watching(*, ticker: str, setup_type: str, direction: str,
                             horizon: str = "0dte") -> None:
     """Push a "👀 WATCHING" Discord ping when a high-conf candidate is first seen.
 
-    This bridges the gap between sidebar detection (what Mimir SEES) and the
-    fire-to-alerts_log event (what Mimir COMMITS). Without this, users see UI
+    This bridges the gap between sidebar detection (what ShanSeeker SEES) and the
+    fire-to-alerts_log event (what ShanSeeker COMMITS). Without this, users see UI
     sidebar entries with no corresponding Discord ping until/unless the
     confirm-gate eventually passes.
 
@@ -302,7 +302,7 @@ def notify_setup_watching(*, ticker: str, setup_type: str, direction: str,
         "color": color,
         "fields": fields,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "footer": {"text": "Mimir · candidate observed · awaiting confirm-gate"},
+        "footer": {"text": "ShanSeeker · candidate observed · awaiting confirm-gate"},
     }
     _post(WEBHOOK_FIREHOSE, {"embeds": [embed]})
 
@@ -349,7 +349,7 @@ def notify_approaching_displacement(*, ticker: str, setup_type: str,
 
 
 def _mimir_paper_for_alert(alert: dict) -> Optional[dict]:
-    """Look up Mimir's open auto-paper position matching this alert.
+    """Look up ShanSeeker's open auto-paper position matching this alert.
     Returns {entry, current, pnl_pct, pnl_dollars, contracts, strike, is_call}
     or None if no matching open position.
     """
@@ -399,15 +399,15 @@ def notify_user_state_change(*, alert: dict, new_user_state: str,
 
     Triggered from the UI button click in /api/alerts/<id>/state. Covers:
       - watching (👀)
-      - entered (✅ Mimir entered)
+      - entered (✅ ShanSeeker entered)
       - partial (💰 Took T1)
       - closed (🏁 Closed)
     """
     if not WEBHOOK_FIREHOSE:
         return
     icon_map = {
-        "watching": ("👀", 0x9d80ff, "MIMIR WATCHING"),
-        "entered":  ("✅", 0x78e68c, "MIMIR ENTERED"),
+        "watching": ("👀", 0x9d80ff, "SHANSEEKER WATCHING"),
+        "entered":  ("✅", 0x78e68c, "SHANSEEKER ENTERED"),
         "partial":  ("💰", 0xe0a52b, "TOOK T1 — PARTIAL"),
         "closed":   ("🏁", 0x8a92a4, "POSITION CLOSED"),
     }
@@ -424,7 +424,7 @@ def notify_user_state_change(*, alert: dict, new_user_state: str,
         {"name": "Direction", "value": (alert.get("direction") or "?").title(), "inline": True},
     ]
     if price is not None and price > 0:
-        # Per Shan: contract value tracking starts at Mimir entry, not watching
+        # Per Shan: contract value tracking starts at ShanSeeker entry, not watching
         field_label = "Entry price" if new_user_state == "entered" else (
             "T1 fill" if new_user_state == "partial" else
             "Exit price" if new_user_state == "closed" else "Price")
@@ -438,16 +438,16 @@ def notify_user_state_change(*, alert: dict, new_user_state: str,
     if target:
         fields.append({"name": "Target", "value": f"${target:.2f}", "inline": True})
 
-    # If Mimir has a paper position on this trade, surface the contract P&L
+    # If ShanSeeker has a paper position on this trade, surface the contract P&L
     mp = _mimir_paper_for_alert(alert)
     if mp:
         cp = "C" if mp["is_call"] else "P"
-        fields.append({"name": "Mimir contract",
+        fields.append({"name": "ShanSeeker contract",
                         "value": f"${mp['strike']:.0f}{cp} x {mp['contracts']:g}", "inline": True})
         fields.append({"name": "Premium",
                         "value": f"${mp['entry']:.2f} → ${mp['current']:.2f}", "inline": True})
         sign = "+" if mp["pnl_dollars"] >= 0 else ""
-        fields.append({"name": "Mimir P&L",
+        fields.append({"name": "ShanSeeker P&L",
                         "value": f"{sign}{mp['pnl_pct']:.1f}% ({sign}${mp['pnl_dollars']:.2f})",
                         "inline": True})
 
@@ -456,7 +456,7 @@ def notify_user_state_change(*, alert: dict, new_user_state: str,
         "color": color,
         "fields": fields,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "footer": {"text": "Mimir lifecycle · user action"},
+        "footer": {"text": "ShanSeeker lifecycle · user action"},
     }
     _post(WEBHOOK_FIREHOSE, {"embeds": [embed]})
 
@@ -515,18 +515,18 @@ def notify_lifecycle_transition(*, alert: dict, prev_state: Optional[str],
         if u_entry:
             fields.append({"name": "Your fill", "value": f"${u_entry:.2f}", "inline": True})
 
-    # If Mimir holds a paper position on this trade, include the live contract P&L.
-    # Per Shan: contract value tracking starts at Mimir's entry, never during the
-    # watching/looking-to-enter phase. So this only appears once Mimir is actually in.
+    # If ShanSeeker holds a paper position on this trade, include the live contract P&L.
+    # Per Shan: contract value tracking starts at ShanSeeker's entry, never during the
+    # watching/looking-to-enter phase. So this only appears once ShanSeeker is actually in.
     mp = _mimir_paper_for_alert(alert)
     if mp:
         cp = "C" if mp["is_call"] else "P"
         sign = "+" if mp["pnl_dollars"] >= 0 else ""
-        fields.append({"name": "Mimir contract",
+        fields.append({"name": "ShanSeeker contract",
                         "value": f"${mp['strike']:.0f}{cp} x {mp['contracts']:g}", "inline": True})
         fields.append({"name": "Premium",
                         "value": f"${mp['entry']:.2f} → ${mp['current']:.2f}", "inline": True})
-        fields.append({"name": "Mimir P&L",
+        fields.append({"name": "ShanSeeker P&L",
                         "value": f"{sign}{mp['pnl_pct']:.1f}% ({sign}${mp['pnl_dollars']:.2f})",
                         "inline": True})
 
@@ -537,7 +537,7 @@ def notify_lifecycle_transition(*, alert: dict, prev_state: Optional[str],
         "color": state_color,
         "fields": fields,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "footer": {"text": "Mimir lifecycle" + (" · you're in this trade" if in_trade else "")},
+        "footer": {"text": "ShanSeeker lifecycle" + (" · you're in this trade" if in_trade else "")},
     }
     # @here ping only when user is in the trade AND it's invalidated/stopped
     payload = {"embeds": [embed]}
@@ -552,7 +552,7 @@ def test_webhooks() -> dict:
     Returns {channel: success_bool}. Used by the setup CLI."""
     out = {"firehose": None, "proven": None, "same_channel": _SAME_CHANNEL}
     msg = {
-        "content": "👋 Mimir notifier test — if you see this, the webhook works.",
+        "content": "👋 ShanSeeker notifier test — if you see this, the webhook works.",
     }
     if WEBHOOK_FIREHOSE:
         out["firehose"] = _post(WEBHOOK_FIREHOSE, msg)
@@ -675,7 +675,7 @@ def notify_paper_event(*, event: str, ticker: str, direction: str,
         "color": color,
         "fields": fields,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "footer": {"text": f"Mimir paper · {event}"},
+        "footer": {"text": f"ShanSeeker paper · {event}"},
     }
     try:
         return _post(WEBHOOK_FIREHOSE, {"embeds": [embed]})

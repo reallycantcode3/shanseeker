@@ -75,6 +75,9 @@ AI_GATE_BLOCKING = False
 # so this changes API call volume (~$3 → ~$5-8/mo, under the soft cap), NOT which
 # trades are taken. The gate fails OPEN if the cap is hit (monitor monthly_spend).
 AI_GATE_EVAL_MIN_CONF = 85
+# 2026-12-01 (Shan): AI confluence layer REMOVED. No Claude call per fire, no
+# ai_skip tags, no AI Discord pushes. Set True only to bring it back.
+AI_CONFLUENCE_ENABLED = False
 
 # Hard suppression list — (setup_type, direction) pairs that don't fire AT ALL.
 # Different from edge_gate SUPPRESSED (which still records to the alerts_log
@@ -300,7 +303,7 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         # (cost control: keeps AI call volume flat after AUTO_PAPER dropped
         # to 85).
         ai_verdict = None
-        if s.confidence >= AI_GATE_EVAL_MIN_CONF:
+        if AI_CONFLUENCE_ENABLED and s.confidence >= AI_GATE_EVAL_MIN_CONF:
             ai_verdict = _ai_confluence_check(s, analysis, sid, sym, premium, idea,
                                                ticker, chart_read=chart_read,
                                                dynamics=dynamics,

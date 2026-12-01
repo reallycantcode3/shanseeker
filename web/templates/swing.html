@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Swing Scanner — Mimir{% endblock %}
+{% block title %}Swing Scanner — ShanSeeker{% endblock %}
 {% block content %}
 
 {% set SETUP_LABELS = {
@@ -446,7 +446,7 @@
       <li>Start in: <code>C:\Users\Shan\Desktop\Claude Projects\ShanSeeker</code></li>
     </ol>
     <p style="margin:6px 0;">Alternative — one-line PowerShell to register the task:</p>
-    <pre style="background:var(--panel-2); padding:8px; border-radius:4px; font-size:11px; overflow:auto; margin:4px 0;">schtasks /Create /SC DAILY /ST 16:30 /TN "Mimir Swing Scan" /TR "python C:\Users\Shan\Desktop\Claude Projects\ShanSeeker\swing_scan_cli.py"</pre>
+    <pre style="background:var(--panel-2); padding:8px; border-radius:4px; font-size:11px; overflow:auto; margin:4px 0;">schtasks /Create /SC DAILY /ST 16:30 /TN "ShanSeeker Swing Scan" /TR "python C:\Users\Shan\Desktop\Claude Projects\ShanSeeker\swing_scan_cli.py"</pre>
     <p style="margin:6px 0;"><strong>Note:</strong> Bullflow's netgex API is rate-limited to 1 req/5s per key. Don't schedule this and the premarket scan to overlap.</p>
   </div>
 </details>

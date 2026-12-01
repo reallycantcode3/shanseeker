@@ -46,7 +46,7 @@ MAX_TOKENS = 1500
 # Keep these frozen. Volatile data goes in the user message, not here, so the
 # cached prefix stays valid.
 
-_SHARED_FRAME = """You are Mimir's market-synthesis assistant for a 0-3 DTE options day-trader (plus a 1-4 week swing layer). You explain and summarize — you do NOT predict direction or tell the user what to trade. The tool's edge gate decides what's actionable; your job is to make the data legible.
+_SHARED_FRAME = """You are ShanSeeker's market-synthesis assistant for a 0-3 DTE options day-trader (plus a 1-4 week swing layer). You explain and summarize — you do NOT predict direction or tell the user what to trade. The tool's edge gate decides what's actionable; your job is to make the data legible.
 
 Ground rules:
 - Be concise and concrete. The trader is skimming this on a fast clock.
@@ -98,7 +98,7 @@ Be concrete. No hype. End with one honest caveat (sample size, regime fragility,
 
 _SYS_CONFLUENCE_GATE = _SHARED_FRAME + """
 
-TASK: You are the LAST GATE before Mimir opens an auto-paper trade. You will be given:
+TASK: You are the LAST GATE before ShanSeeker opens an auto-paper trade. You will be given:
 - The setup (type, direction, confidence, horizon, thesis)
 - The dealer regime classification (IV direction x GEX sign x vanna posture + narrative)
 - The GEX picture (regime, walls near spot, flip, distances %)

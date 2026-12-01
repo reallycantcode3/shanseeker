@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>{% block title %}Mimir — Public{% endblock %}</title>
+<title>{% block title %}ShanSeeker — Public{% endblock %}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <style>
   .public-shell { max-width: 1100px; margin: 0 auto; padding: 16px 20px 80px; }
@@ -55,7 +55,7 @@
 <body>
 
 <header class="public-topbar">
-  <a href="{{ url_for('public_landing') }}" class="public-brand">◉ MIMIR <span class="mode">PUBLIC</span></a>
+  <a href="{{ url_for('public_landing') }}" class="public-brand">◉ SHANSEEKER <span class="mode">PUBLIC</span></a>
   <nav class="public-nav">
     <a href="{{ url_for('public_today') }}"   class="{% if request.endpoint == 'public_today' %}active{% endif %}">Today</a>
     <a href="{{ url_for('public_edge') }}"    class="{% if request.endpoint == 'public_edge' %}active{% endif %}">Edge</a>
@@ -77,7 +77,7 @@
   {% block content %}{% endblock %}
 
   <div class="public-footer">
-    Mimir · 0-1 DTE day-trade + 1-4 week swing research tool · GEX + flow + price action ·
+    ShanSeeker · 0-1 DTE day-trade + 1-4 week swing research tool · GEX + flow + price action ·
     <strong>Built by an individual trader. Shared with friends for fun.</strong><br>
     No subscriptions, no signups, no shilling. Data freshness depends on whether the collector is running upstream.
   </div>

@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>{% block title %}Mimir{% endblock %}</title>
+<title>{% block title %}ShanSeeker{% endblock %}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
 </head>
 <body>
 
 <header class="topbar sticky">
-  <a href="{{ url_for('index') }}" class="brand">◉ MIMIR <span class="brand-mode">WEEKLY · ≤{{ WEEKLY_MAX_DTE }}D</span></a>
+  <a href="{{ url_for('index') }}" class="brand">◉ SHANSEEKER <span class="brand-mode">WEEKLY · ≤{{ WEEKLY_MAX_DTE }}D</span></a>
   <div class="search-wrap">
     <form action="{{ url_for('search') }}" method="get" class="search-form" autocomplete="off">
       <input type="text" id="global-search" name="q" placeholder="Search any ticker — QCOM, AMD, BOIL…" autocomplete="off" class="search-input"
@@ -224,7 +224,7 @@ async function refreshSidebar() {
       // ACTIVE means: "look at this card right now, something might happen."
       //   - Trade-lifecycle states: entered / partial / looking_to_enter /
       //     approaching_target / confirmed_waiting_fire / active
-      //   - HIGH-CONF (≥90) candidates in the confirm-gate ("MIMIR WAITING"):
+      //   - HIGH-CONF (≥90) candidates in the confirm-gate ("SHANSEEKER WAITING"):
       //     these will auto-paper as soon as price ticks 0.15% favorable —
       //     they're the closest thing to imminent fires the system has, so
       //     they belong front and center, not hidden in the observed bucket.
@@ -243,7 +243,7 @@ async function refreshSidebar() {
         const lc = s.lifecycle;
         if (!lc) return false;
         // High-conf candidates in pre-fire watching state get promoted —
-        // these are the "MIMIR WAITING — confirm-gate holding" cards.
+        // these are the "SHANSEEKER WAITING — confirm-gate holding" cards.
         if (lc.state === 'watching' && (s.confidence || 0) >= ACTIVE_CONF_FLOOR) {
           return true;
         }
@@ -280,7 +280,7 @@ async function refreshSidebar() {
             ${lc.icon} ${lc.label.toUpperCase()}${suffix}
           </div>`;
         }
-        // Mimir's auto-paper position on this setup (only when conf>=90 fired + opened)
+        // ShanSeeker's auto-paper position on this setup (only when conf>=90 fired + opened)
         const mp = s.mimir_position;
         let mimirLine = '';
         if (mp && mp.entry_premium) {
@@ -293,7 +293,7 @@ async function refreshSidebar() {
           const pnlClass = pnlPct >= 0 ? 'bull' : 'bear';
           const pnlSign = pnlPct >= 0 ? '+' : '';
           const dollSign = pnlDollars >= 0 ? '+' : '';
-          const tag = (mp.status === 'partial_t1') ? '💰 MIMIR — TOOK T1' : '✅ MIMIR IS IN';
+          const tag = (mp.status === 'partial_t1') ? '💰 SHANSEEKER — TOOK T1' : '✅ SHANSEEKER IS IN';
           const tagColor = pnlPct >= 0 ? '#78e68c' : '#ff8080';
           const cp = mp.is_call ? 'C' : 'P';
           mimirLine = `<div class="sb-mimir" style="margin-top:6px; padding:6px 8px; background:rgba(120,230,140,0.07); border:1px solid ${pnlPct >= 0 ? 'rgba(120,230,140,0.35)' : 'rgba(255,128,128,0.35)'}; border-radius:6px; font-size:11px; line-height:1.45;">
@@ -313,7 +313,7 @@ async function refreshSidebar() {
           // Conf>=90 should have triggered auto-paper but no position exists yet.
           // Most likely: confirm-gate is still holding it (favorable-first not yet proven).
           mimirLine = `<div class="sb-mimir" style="margin-top:6px; padding:5px 8px; background:rgba(157,128,255,0.06); border:1px solid rgba(157,128,255,0.25); border-radius:6px; font-size:10.5px; line-height:1.4; color:#9d80ff;">
-            ⏳ <span style="font-weight:700;">MIMIR WAITING</span> <span class="muted">— confirm-gate holding (will auto-paper 1 contract when price confirms)</span>
+            ⏳ <span style="font-weight:700;">SHANSEEKER WAITING</span> <span class="muted">— confirm-gate holding (will auto-paper 1 contract when price confirms)</span>
           </div>`;
         }
         const idTag = s.alert_id

@@ -1,4 +1,4 @@
-"""Mimir Paper Trader — $500 bankroll, takes the trades the system suggests.
+"""ShanSeeker Paper Trader — $500 bankroll, takes the trades the system suggests.
 
 ALGO (designed by claude, tunable):
 
@@ -100,7 +100,7 @@ COOLDOWN_DURATION_SEC = 60 * 60     # 1 hour cooldown after the trigger
 SAME_DAY_SAME_SETUP_REQUIRE_HIGHER_CONF = True   # re-take iff new conf >= prior stopped-out conf
 
 # ---------- Trade management (added 2026-06-08, ported from trader playbook) ----------
-# Mimir manages live positions like a disciplined options trader:
+# ShanSeeker manages live positions like a disciplined options trader:
 #   1. BREAKEVEN_AFTER_T1   — after T1 partial fills, the remaining half can
 #      never become a loss. Stop ratchets to entry.
 #   2. TRAILING_STOP_TRIGGER — once peak ≥ entry × this, stop ratchets to
@@ -914,7 +914,7 @@ def open_high_conf_paper_position(
                   taken=True, conviction="AUTO_1C", position_id=pos_id,
                   setup_type=setup_type_for_gate, confidence=new_conf_for_gate,
                   trigger_ref=trigger_ref)
-    # Auto-link: Mimir entered → mirror onto alert user_state + push Discord
+    # Auto-link: ShanSeeker entered → mirror onto alert user_state + push Discord
     _autolink_alert_state(trigger_ref, "entered", price=entry_premium)
     # Dedicated paper-event Discord ping (richer than the user_state ping)
     try:
@@ -960,13 +960,13 @@ def open_high_conf_paper_position(
                     stop_trigger = spot * (1 + stop_pct)
                     tgt_trigger = strike
                 create_price_trigger_alert(
-                    name=f"Mimir #{pos_id} stop {underlying}",
+                    name=f"ShanSeeker #{pos_id} stop {underlying}",
                     underlying=underlying, trigger_price=stop_trigger,
                     direction=direction,
                     meta={"position_id": pos_id, "kind": "stop"},
                 )
                 create_price_trigger_alert(
-                    name=f"Mimir #{pos_id} target {underlying}",
+                    name=f"ShanSeeker #{pos_id} target {underlying}",
                     underlying=underlying, trigger_price=tgt_trigger,
                     direction="bearish" if direction == "bullish" else "bullish",
                     meta={"position_id": pos_id, "kind": "target"},
@@ -976,14 +976,14 @@ def open_high_conf_paper_position(
     return pos_id
 
 
-# ---------- Auto-link: Mimir paper position ↔ alert user_state ----------
+# ---------- Auto-link: ShanSeeker paper position ↔ alert user_state ----------
 
 def _autolink_alert_state(trigger_ref, new_user_state: str,
                             price: Optional[float] = None) -> None:
-    """When Mimir auto-paper opens/transitions/closes a position, mirror that
+    """When ShanSeeker auto-paper opens/transitions/closes a position, mirror that
     onto the source alert's user_state so the lifecycle, Discord pings, and UI
-    pills all reflect what Mimir actually did. Eliminates the need for the user
-    to click the UI buttons — Mimir IS the user for these trades.
+    pills all reflect what ShanSeeker actually did. Eliminates the need for the user
+    to click the UI buttons — ShanSeeker IS the user for these trades.
 
     `trigger_ref` is the alert_id stored on the paper position when it was opened.
     """

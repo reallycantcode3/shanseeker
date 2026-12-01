@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Today — Mimir{% endblock %}
+{% block title %}Today — ShanSeeker{% endblock %}
 {% block content %}
 
 <div class="journal-header">
@@ -134,7 +134,7 @@ setInterval(refreshTradeNow, 15000);
 
 {# ===== OBSERVING / FIRED — the candidate lifecycle feed ===== #}
 <h2 class="section-h" style="margin-top:18px;">
-  👀 Mimir is observing
+  👀 ShanSeeker is observing
   <span class="muted" id="watch-count">—</span>
 </h2>
 <div class="muted" style="font-size:11px; margin-bottom:6px;">
@@ -188,7 +188,7 @@ async function refreshCandidates() {
     const fired = (data.fired || []).slice().sort((a,b) => (b.fired_at||0) - (a.fired_at||0));
     count.textContent = `${watching.length} watching · ${fired.length} fired (6h)`;
     if (!watching.length && !fired.length) {
-      strip.innerHTML = '<div class="cand-empty">Nothing in view right now. Mimir will populate this strip as setups appear during market hours.</div>';
+      strip.innerHTML = '<div class="cand-empty">Nothing in view right now. ShanSeeker will populate this strip as setups appear during market hours.</div>';
       return;
     }
     const fmtSec = sec => sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.round(sec/60)}m` : `${Math.round(sec/3600)}h`;
