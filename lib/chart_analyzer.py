@@ -181,6 +181,9 @@ class ChartRead:
 
     # Candle structure (last 3 5-min candles)
     last_candle_state: str = ""   # 'bullish_engulfing' | 'rejection_top' | etc.
+    last_bar_high: Optional[float] = None   # B5: last CLOSED RTH 5m bar
+    last_bar_low: Optional[float] = None
+    last_bar_close: Optional[float] = None
 
     # Combined read
     read_lines: list[str] = field(default_factory=list)
@@ -378,11 +381,20 @@ def analyze_chart(ticker: str, force_refresh: bool = False) -> Optional[ChartRea
 
     # Last candle structure — examine last 3 5-min bars
     last_candle_state = ""
-    if len(m5_bars) >= 2:
-        last = m5_bars[-1]
-        prev = m5_bars[-2]
+    # B5 (2026-12-01): classify only CLOSED regular-hours bars. The old code
+    # read m5_bars[-1], the bar still forming (or a premarket bar).
+    from datetime import timedelta as _td
+    _now = datetime.now(ET)
+    _closed = [b for b in m5_bars
+               if b.t.date() == _now.date()
+               and (9, 30) <= (b.t.hour, b.t.minute) < (16, 0)
+               and b.t + _td(minutes=5) <= _now]
+    if len(_closed) >= 2:
+        last = _closed[-1]
+        prev = _closed[-2]
         rng = last.h - last.l
-        if rng > 0:
+        # a "rejection" needs a real bar: at least 0.05% of price
+        if rng > 0 and rng >= last.c * 0.0005:
             body = abs(last.c - last.o) / rng
             upper_wick = (last.h - max(last.c, last.o)) / rng
             lower_wick = (min(last.c, last.o) - last.l) / rng
@@ -479,6 +491,9 @@ def analyze_chart(ticker: str, force_refresh: bool = False) -> Optional[ChartRea
         minutes_since_today_high=minutes_since_today_high,
         minutes_since_today_low=minutes_since_today_low,
         last_candle_state=last_candle_state,
+        last_bar_high=(_closed[-1].h if len(_closed) >= 1 else None),
+        last_bar_low=(_closed[-1].l if len(_closed) >= 1 else None),
+        last_bar_close=(_closed[-1].c if len(_closed) >= 1 else None),
         read_lines=lines,
         summary=summary,
     )

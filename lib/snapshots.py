@@ -548,6 +548,14 @@ def _migrate_alerts_log(conn: sqlite3.Connection) -> None:
         ("ai_confidence", "INTEGER"),          # the vet's own 0-100 conviction
         ("ai_reason", "TEXT"),                 # short plain-English rationale
         ("ai_checked_at", "REAL"),             # unix ts the vet ran
+        # Package B (2026-12-01): one plan + evidence checklist per signal.
+        ("plan_stop", "REAL"),
+        ("plan_t1", "REAL"),
+        ("plan_rr", "REAL"),
+        ("plan_gate", "TEXT"),                 # 'fire' (>=3:1, pushed) | 'track' (<3:1, measured only)
+        ("plan_json", "TEXT"),
+        ("checklist_json", "TEXT"),
+        ("contract_json", "TEXT"),             # chosen contract: symbol, bid, ask, delta, source, tradable
     ]
     existing = {r[1] for r in conn.execute("PRAGMA table_info(alerts_log)").fetchall()}
     for name, sqltype in new_cols:
@@ -883,6 +891,24 @@ def save_flow_alert(alert) -> bool:
 
 
 # ---------- pushed alerts log (setup firings + outcome tracking) ----------
+
+def stamp_alert_plan(alert_id: int, plan: dict | None, checklist: dict | None) -> None:
+    """Package B: store the signal's plan + checklist on its alerts_log row."""
+    plan = plan or {}
+    with connect() as c:
+        c.execute(
+            """UPDATE alerts_log SET plan_stop=?, plan_t1=?, plan_rr=?, plan_gate=?,
+                      plan_json=?, checklist_json=? WHERE id=?""",
+            (plan.get("stop"), plan.get("t1"), plan.get("rr"), plan.get("gate"),
+             json.dumps(plan), json.dumps(checklist or {}), alert_id),
+        )
+
+
+def stamp_alert_contract(alert_id: int, contract: dict | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE alerts_log SET contract_json=? WHERE id=?",
+                  (json.dumps(contract or {}), alert_id))
+
 
 def stamp_option_premium_at_fire(alert_id: int, *,
                                    option_symbol: str, premium: float,

@@ -1166,6 +1166,22 @@ def alerts_log_page():
 
     rows = fetch_alerts_log(since_unix=since, limit=2000,
                              ticker=ticker_filter, status=status_filter)
+    # Package B (2026-12-01): decode the per-alert plan / checklist / contract /
+    # reasons so the log shows the full reasoning behind every signal.
+    import json as _json
+    for r in rows:
+        for col, key in (("plan_json", "plan"), ("checklist_json", "checklist"),
+                         ("contract_json", "contract"), ("reasons_json", "reasons")):
+            try:
+                r[key] = _json.loads(r.get(col) or ("[]" if key == "reasons" else "{}"))
+            except Exception:
+                r[key] = [] if key == "reasons" else {}
+        prem0, peak, cur = (r.get("option_premium_at_fire"), r.get("option_premium_peak"),
+                            r.get("option_premium_current"))
+        r["opt_peak_pct"] = ((peak / prem0 - 1) * 100) if (prem0 and peak) else None
+        r["opt_now_pct"] = ((cur / prem0 - 1) * 100) if (prem0 and cur) else None
+        r["why"] = [x for x in (r.get("reasons") or [])
+                    if isinstance(x, str) and not x.startswith(("Plan:", "Checklist "))]
 
     # Bucket by trading day for the P&L summary cards
     by_day = defaultdict(list)

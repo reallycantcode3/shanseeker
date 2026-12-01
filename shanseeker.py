@@ -53,6 +53,8 @@ FIRE_CONFIDENCE_THRESHOLD = 85
 # flipping it to blocking (Phase 5) is the future selectivity layer. Dial to 90 for
 # a moderate increase instead of taking every signal.
 AUTO_PAPER_CONFIDENCE = 85
+MIN_CONTRACT_MID = 0.30        # B8: no contract under $0.30 mid
+MAX_SPREAD_FRACTION = 0.15     # B8: spread must be <= 15% of mid
 
 # AI gate TAKE confidence floor (2026-06-10). confluence_gate's contract was
 # always "trade iff verdict=TAKE AND confidence >= floor" but the floor was
@@ -199,11 +201,49 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
             expiry = nearest_listed_expiry(s.ticker, date.today())
         else:
             expiry = nearest_listed_expiry(
-                s.ticker, next_friday_at_or_after(date.today() + timedelta(days=2)))
-        sym = occ_symbol(s.ticker, expiry, is_call, idea.suggested_strike)
-        premium, premium_src = current_option_premium_with_source(
-            client, sym, spot_for_fallback=s.spot_price, iv_for_fallback=0.30,
-        )
+                s.ticker, next_friday_at_or_after(date.today() + timedelta(days=1)))
+        # B8 (2026-12-01): pick the listed strike by DELTA (target 0.40, band
+        # 0.30-0.55) from live Robinhood quotes; buy at the ask. Yahoo is the
+        # fallback when RH is unavailable.
+        rh_q = None
+        try:
+            from lib.rh_quotes import pick_by_delta
+            rh_q = pick_by_delta(s.ticker, expiry, is_call, s.spot_price)
+        except Exception as _e:
+            log.debug("    RH pick failed: %s", _e)
+        strike = rh_q["strike"] if rh_q else idea.suggested_strike
+        sym = occ_symbol(s.ticker, expiry, is_call, strike)
+        if rh_q:
+            premium, premium_src = rh_q["ask"], "rh"
+        else:
+            premium, premium_src = current_option_premium_with_source(
+                client, sym, spot_for_fallback=s.spot_price, iv_for_fallback=0.30,
+            )
+        contract = {"symbol": sym, "strike": strike, "expiry": expiry.isoformat(),
+                    "right": "C" if is_call else "P", "source": premium_src,
+                    "bid": rh_q.get("bid") if rh_q else None,
+                    "ask": rh_q.get("ask") if rh_q else premium,
+                    "delta": rh_q.get("delta") if rh_q else None}
+        _mid = (rh_q.get("mid") if rh_q else premium) or 0
+        _spread = ((rh_q["ask"] - rh_q["bid"]) / _mid) if (rh_q and _mid) else None
+        contract["spread_pct"] = round(_spread * 100, 1) if _spread is not None else None
+        contract["tradable"] = bool(_mid >= MIN_CONTRACT_MID
+                                    and (_spread is None or _spread <= MAX_SPREAD_FRACTION))
+        try:
+            from lib.snapshots import stamp_alert_contract
+            if sid is not None:
+                stamp_alert_contract(int(sid), contract)
+        except Exception as _e:
+            log.debug("    contract stamp failed: %s", _e)
+        if not contract["tradable"]:
+            log.info("    paper: %s %s not tradable (mid $%.2f, spread %s) - skipping",
+                     s.ticker, sym, _mid, contract["spread_pct"])
+            log_decision(source="setup_high_conf", underlying=s.ticker,
+                          direction=s.direction,
+                          reason=f"contract not tradable: mid ${_mid:.2f}, spread {contract['spread_pct']}% (B8)",
+                          taken=False, setup_type=s.setup_type,
+                          confidence=s.confidence, trigger_ref=str(sid))
+            return None
         # PREMIUM STAMP for grading (2026-06-24) — stamp ANY resolved premium
         # (yf/yf_alt/bs) onto the alert HERE, before the yf-only TRADE gate below.
         # Every fire path (main, displacement, fire-on-confirm) reaches this, so
@@ -225,7 +265,7 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         # current_option_premium_with_source's own docstring said "don't
         # auto-paper-trade on a BS estimate" — now enforced. Both are still
         # fine for the analysis-stamp path, which records rather than trades.
-        if not premium or premium <= 0 or premium_src != "yf":
+        if not premium or premium <= 0 or premium_src not in ("yf", "rh"):
             log.info("    high-conf paper: %s no tradeable quote for %s "
                      "(src=%r) — skipping", s.ticker, sym, premium_src)
             log_decision(source="setup_high_conf", underlying=s.ticker,
@@ -251,49 +291,13 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         except Exception as _e:
             log.debug("    0DTE cutoff check failed: %s", _e)
 
-        # T1/T2/stop premium computation — 0.5 delta proxy, direction-aware
-        delta_proxy = 0.5
-        und_t1_dist = (idea.target_1 - s.spot_price) if idea.target_1 else 0
-        # BASE-HIT T1 CAP (2026-06-10): structural targets (walls/levels) sit
-        # beyond what the tape delivers — session-capped data says only 38%
-        # of 0DTE alerts ever reach +0.5% underlying and 47% reach +0.3%.
-        # Cap T1 at ±0.45% of spot so the partial banks the move that
-        # actually happens; the runner (post-T1 half) still rides toward the
-        # structural target via the trail.
-        T1_CAP_PCT = 0.0045
-        cap = s.spot_price * T1_CAP_PCT
-        und_t1_dist = max(min(und_t1_dist, cap), -cap)
-        # SIDE ENFORCEMENT (review find 2026-06-11): the cap bounds magnitude
-        # but not direction. A wrong-side target_1 (or None → dist 0) would
-        # put realistic_t1 at/below entry, making the first favorable tick a
-        # phantom "T1 partial". T1 must sit a real base-hit away in the trade
-        # direction, full stop.
-        if s.direction == "bullish" and und_t1_dist < cap * 0.5:
-            und_t1_dist = cap
-        elif s.direction == "bearish" and und_t1_dist > -cap * 0.5:
-            und_t1_dist = -cap
-        und_stop_dist = ((idea.stop_underlying or s.spot_price) - s.spot_price)
-        # STOP SIDE ENFORCEMENT (council find 2026-06-11): when the picker
-        # finds no stop level (stop_underlying=None → dist 0) or one on the
-        # wrong side, the premium stop landed AT entry — the first tick at/
-        # below entry booked an instant scratch "loss", and three of those
-        # tripped the cooldown + same-day-stopped gates. Wrong/missing stop →
-        # premium-space fallback at entry×0.55 (the documented hard-stop
-        # design), enforced below via the side check.
-        stop_invalid = (
-            (s.direction == "bullish" and und_stop_dist >= 0) or
-            (s.direction == "bearish" and und_stop_dist <= 0)
-        )
-        if is_call:
-            t1_premium = max(0.01, premium + und_t1_dist * delta_proxy)
-            t2_premium = max(0.01, premium + (und_t1_dist * 2) * delta_proxy)
-            stop_premium = max(0.01, premium + und_stop_dist * delta_proxy)
-        else:
-            t1_premium = max(0.01, premium - und_t1_dist * delta_proxy)
-            t2_premium = max(0.01, premium - (und_t1_dist * 2) * delta_proxy)
-            stop_premium = max(0.01, premium - und_stop_dist * delta_proxy)
-        if stop_invalid or stop_premium >= premium:
-            stop_premium = max(0.01, premium * 0.55)
+        # B2 (2026-12-01): one option plan for every signal: half off at +25%,
+        # then breakeven on the rest and a trail (runner from 2x), with a -50%
+        # disaster stop. The thesis stop on the underlying (plan_stop) is
+        # enforced by the paper manager.
+        t1_premium = round(premium * 1.25, 2)
+        t2_premium = round(premium * 2.0, 2)
+        stop_premium = round(max(0.01, premium * 0.50), 2)
 
         # ── Gate evaluation (tag, don't short-circuit) ──
         # Two tag lists since data-collection mode (2026-06-10 PM):
@@ -307,6 +311,10 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         if s.confidence < AUTO_PAPER_CONFIDENCE:
             shadow_tags.append("conf_below_auto")
             blocking_tags.append("conf_below_auto")
+        # B2: below 3:1 the signal is tracked - shadow only, no real entry.
+        if (getattr(s, "plan", None) or {}).get("gate") != "fire":
+            shadow_tags.append("rr_below_3")
+            blocking_tags.append("rr_below_3")
         # Proven day-robust loser → block the REAL entry, still open a shadow so
         # we keep measuring it (2026-06-24). Tag goes on both so the shadow
         # counterfactual stays attributable.
@@ -841,7 +849,11 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
         # cycle and prove favorable. 'rejected' (adverse-first) setups never fire;
         # 'na' setups (no directional thesis) bypass the gate.
         cid = candidate_ids.get((s.setup_type, s.direction, s.target_strike))
-        if REQUIRE_CONFIRMATION and cid is not None:
+        # B5 (2026-12-01): checklist setups confirm STRUCTURALLY on their own
+        # closed trigger bar, so the +0.15% excursion gate (which chased the
+        # entry away from the extreme) no longer applies to them.
+        from lib.signal_plan import PA_TYPES as _PA_TYPES
+        if REQUIRE_CONFIRMATION and cid is not None and s.setup_type not in _PA_TYPES:
             cs = candidate_confirm_state(cid)
             state = cs.get("confirm_state")
             if state not in ("confirmed", "na"):
@@ -853,6 +865,26 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                          cs.get("confirm_adv_pct") or 0.0, CONFIRM_STOP_PCT,
                          cs.get("cycles_seen"))
                 continue
+
+        # B2 (2026-12-01): one plan per signal. Entry = the live spot, stop one
+        # node beyond the deflection, T1 = next level ahead, R:R gate 3:1.
+        # Below 3:1 the signal is still logged and measured ('track') but is
+        # not pushed to Discord and opens only a shadow paper position.
+        try:
+            from lib.signal_plan import build_plan, plan_line
+            s.plan = build_plan(s.direction, s.spot_price, analysis, chart_read)
+        except Exception as _e:
+            log.warning("    plan build failed for %s: %s", ticker, _e)
+            s.plan = {}
+        if s.plan.get("t1") is not None:
+            s.target_strike = s.plan["t1"]
+        _tracked = s.plan.get("gate") != "fire"
+        try:
+            s.reasons = [plan_line(s.plan)] + list(s.reasons or [])
+        except Exception:
+            pass
+        if _tracked:
+            s.thesis = "[TRACK <3:1] " + (s.thesis or "")
 
         sid = log_pushed_alert_with_calibration(
             ticker=s.ticker,
@@ -871,6 +903,11 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
         )
         if sid is not None:
             new_logged += 1
+            try:
+                from lib.snapshots import stamp_alert_plan
+                stamp_alert_plan(int(sid), s.plan, getattr(s, "checklist", None))
+            except Exception as _e:
+                log.warning("    plan stamp failed for #%s: %s", sid, _e)
             # Link the candidate row that's been "watching" this setup to its
             # final fired alert. Lets us reconstruct: how long was this watched,
             # how did conf evolve, did the alert fire suddenly or after climbing.
@@ -924,7 +961,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     _expiry = nearest_listed_expiry(s.ticker, date.today())
                 elif s.horizon == "weekly":
                     _expiry = nearest_listed_expiry(
-                        s.ticker, next_friday_at_or_after(date.today() + timedelta(days=2)))
+                        s.ticker, next_friday_at_or_after(date.today() + timedelta(days=1)))
                 else:
                     # TradeIdea has no `ideal_dte` (that's on the swing picker's
                     # idea type) — it carries `horizon` only. A non-0dte/weekly
@@ -956,8 +993,11 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                             sid, s.ticker, s.setup_type, e)
 
             # Push to Discord (firehose always; proven channel only on PROVEN edge).
+            # B2: only plans at >= 3:1 are pushed; 'track' signals stay on the feed.
             try:
                 from lib.notifier import notify_setup_fire
+                if _tracked:
+                    raise RuntimeError("tracked (<3:1) - not pushed")
                 notify_setup_fire(
                     ticker=s.ticker, setup_type=s.setup_type,
                     direction=s.direction, confidence=s.confidence,
@@ -1062,6 +1102,16 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     gex_sign=_disp_gex_sign,
                 )
                 disp_note = _disp_cal_note(_disp_breakdown)
+                # B4/B6 (2026-12-01): displacement is scored by the same checklist
+                # (go-with setup: regime vote in -gamma) and fires at the live spot.
+                try:
+                    from lib.signal_plan import checklist as _ckl, checklist_line as _ckl_line
+                    _disp_ck = _ckl(setup_type, ev.direction, ev.spot, analysis, chart_read, alerts)
+                    disp_raw, disp_conf = int(ev.score), _disp_ck["confidence"]
+                    disp_note = _ckl_line(_disp_ck)
+                except Exception as _e:
+                    log.debug("    disp checklist failed: %s", _e)
+                    _disp_ck = {}
                 if ev.state == "triggered":
                     if disp_conf < fire_threshold:
                         # Below the fire bar after calibration — record as a
@@ -1091,17 +1141,30 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     thesis = (f"Return to 50% of {ev.timeframe} displacement "
                               f"(${ev.zone_bottom:.2f}-${ev.zone_top:.2f}, "
                               f"body {ev.body_mult:.1f}x avg)")
+                    # B2/B6: plan from the LIVE spot (not the 50% level).
+                    from lib.signal_plan import build_plan as _bp, plan_line as _pl
+                    _disp_plan = _bp(ev.direction, ev.spot, analysis, chart_read)
+                    _disp_tracked = _disp_plan.get("gate") != "fire"
+                    if _disp_tracked:
+                        thesis = "[TRACK <3:1] " + thesis
+                    _disp_reasons = [_pl(_disp_plan), disp_note] + list(ev.rationale or [])
+                    _disp_t1 = _disp_plan.get("t1") or ev.target_1
                     sid = log_pushed_alert_with_calibration(
                         ticker=ticker, setup_type=setup_type,
                         direction=ev.direction, horizon="0dte",
                         confidence=disp_conf,
-                        target_strike=ev.target_1,
-                        entry_spot=ev.entry,
+                        target_strike=_disp_t1,
+                        entry_spot=ev.spot,
                         thesis=thesis,
-                        reasons=ev.rationale, flow_count=0, dedup_hours=2.0,
+                        reasons=_disp_reasons, flow_count=0, dedup_hours=2.0,
                         raw_confidence=disp_raw, calibration_note=disp_note,
                     )
                     if sid is not None:
+                        try:
+                            from lib.snapshots import stamp_alert_plan
+                            stamp_alert_plan(int(sid), _disp_plan, _disp_ck)
+                        except Exception as _e:
+                            log.debug("    disp plan stamp failed: %s", _e)
                         new_logged += 1
                         log.info("    INTRADAY DISP TRIGGERED %s [%s %s] conf=%d (raw=%d) "
                                  "entry=$%.2f stop=$%.2f T1=$%.2f -> alert id=%d %s",
@@ -1130,13 +1193,14 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                         # Discord notification (firehose; proven if edge-promoted later)
                         try:
                             from lib.notifier import notify_setup_fire
-                            notify_setup_fire(
-                                ticker=ticker, setup_type=setup_type,
-                                direction=ev.direction, confidence=int(ev.score),
-                                target_strike=ev.target_1, entry_spot=ev.entry,
-                                thesis=thesis, reasons=ev.rationale, horizon="0dte",
-                                alert_id=sid,
-                            )
+                            if not _disp_tracked:
+                                notify_setup_fire(
+                                    ticker=ticker, setup_type=setup_type,
+                                    direction=ev.direction, confidence=disp_conf,
+                                    target_strike=_disp_t1, entry_spot=ev.spot,
+                                    thesis=thesis, reasons=_disp_reasons, horizon="0dte",
+                                    alert_id=sid,
+                                )
                         except Exception:
                             pass
                         # AUTO PAPER TRADE — same path as main detector loop.
@@ -1156,8 +1220,9 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                                 confidence=disp_conf,   # CALIBRATED — auto-paper
                                                         # gates on the same number
                                                         # that gated the fire
-                                target_strike=ev.target_1,
-                                spot_price=ev.entry,
+                                target_strike=_disp_t1,
+                                spot_price=ev.spot,
+                                plan=_disp_plan,
                                 thesis=thesis,
                                 reasons=list(ev.rationale or [])[:6],
                                 # The contract picker reads these too — provide

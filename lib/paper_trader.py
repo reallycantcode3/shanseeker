@@ -163,6 +163,31 @@ RUNNER_TRAIL_TIGHTEN = 2.00          # peak ≥ entry × 2.0 → tighten to 0.90
 RUNNER_TRAIL_TIGHT_FACTOR = 0.90
 
 
+def _plan_stop_hit(row) -> str | None:
+    """B2: return a reason if the underlying crossed the alert's plan_stop."""
+    try:
+        aid = row["alert_id"]
+        if not aid:
+            return None
+        from .snapshots import connect
+        with connect() as c2:
+            a = c2.execute("SELECT plan_stop, direction FROM alerts_log WHERE id=?", (aid,)).fetchone()
+            if not a or a["plan_stop"] is None:
+                return None
+            sp = c2.execute("SELECT spot_price FROM snapshots WHERE ticker=? ORDER BY captured_at DESC LIMIT 1",
+                            (row["underlying"],)).fetchone()
+        if not sp or not sp["spot_price"]:
+            return None
+        spot, stop = float(sp["spot_price"]), float(a["plan_stop"])
+        if a["direction"] == "bullish" and spot <= stop:
+            return f"spot ${spot:.2f} <= plan stop ${stop:.2f}"
+        if a["direction"] == "bearish" and spot >= stop:
+            return f"spot ${spot:.2f} >= plan stop ${stop:.2f}"
+    except Exception:
+        return None
+    return None
+
+
 # A4 (2026-12-01): 0DTE discipline.
 ZERO_DTE_FLATTEN_HHMM = 1545     # flatten anything expiring today at 15:45 ET
 ZERO_DTE_LAST_ENTRY_HHMM = 1500  # no new same-day-expiry entries after 15:00 ET
@@ -1379,10 +1404,21 @@ def update_open_positions(client) -> dict:
                 # NEVER substitute peak for current: peak only ratchets up, so
                 # current<=eff_stop would become unsatisfiable and stops would
                 # silently turn off (the pre-2026-06-10 behavior).
-                current, src = current_option_premium_with_source(
-                    client, row["symbol"], lookback_seconds=120,
-                )
-                if not current or current <= 0 or src != "yf":
+                # B8 (2026-12-01): mark on the live Robinhood BID first (what a
+                # sell would get); Yahoo same-expiry mid is the fallback.
+                current, src = None, None
+                try:
+                    from .rh_quotes import option_quote as _rh_q
+                    _q = _rh_q(row["symbol"])
+                    if _q and _q.get("bid", 0) > 0:
+                        current, src = float(_q["bid"]), "rh"
+                except Exception:
+                    pass
+                if current is None:
+                    current, src = current_option_premium_with_source(
+                        client, row["symbol"], lookback_seconds=120,
+                    )
+                if not current or current <= 0 or src not in ("yf", "rh"):
                     current = None
 
                 if current is None:
@@ -1615,6 +1651,22 @@ def update_open_positions(client) -> dict:
                         )
                     except Exception as _e:
                         log.debug("early-take discord push failed: %s", _e)
+                    continue
+
+                # ── 8a. B2 (2026-12-01): thesis stop on the UNDERLYING. If spot
+                # trades through the plan's stop (one node beyond the deflection),
+                # the idea is wrong whatever the option shows. ──
+                _ps = _plan_stop_hit(fresh)
+                if _ps:
+                    fill = current
+                    log.info("    paper: #%d %s THESIS STOP (%s) @ $%.2f",
+                             fresh["id"], fresh["underlying"], _ps, fill)
+                    _close_position_full(c, fresh, fill, "closed_sl", now,
+                                         action_type="thesis_stop",
+                                         trigger_reason=_ps,
+                                         live_premium=current, effective_stop=eff_stop, peak=peak)
+                    stats["closes"] += 1
+                    stats["stops"] += 1
                     continue
 
                 # ── 8b. A4 (2026-12-01): never hold into expiry. Any position

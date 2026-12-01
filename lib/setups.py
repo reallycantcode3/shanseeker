@@ -40,6 +40,9 @@ class Setup:
     dynamics_note: str = ""
     raw_confidence: int = 0     # what the detector originally produced (pre-calibration)
     calibration_note: str = ""  # human-readable breakdown ("raw 88 -> 95 (NVDA +10, ...)")
+    detector_score: int = 0     # B4: the old summed detector score, kept for the record only
+    checklist: dict = field(default_factory=dict)   # B4: evidence-family votes
+    plan: dict = field(default_factory=dict)        # B2: entry/stop/T1/R:R/gate
 
 
 # Thresholds — tune over time
@@ -88,10 +91,10 @@ def detect_setups(
     swing = multi.swing if multi else None
     wc = wall_compositions or {}
     ped = per_exp_deltas or []
-    out.extend(_detect_pin_magnet(analysis, intraday, recent_alerts, swing, wc, ped, chart_read))
+    # B1 (2026-12-01): GEX confirms or vetoes, it does not trigger.
+    # pin_magnet, gamma_squeeze and flip_proximity no longer emit signals
+    # (GEX nodes feed every plan's stop/target instead, lib/signal_plan.py).
     out.extend(_detect_wall_rejection(analysis, intraday, recent_alerts, wc, ped, chart_read))
-    out.extend(_detect_gamma_squeeze(analysis, intraday, recent_alerts, swing, chart_read))
-    out.extend(_detect_flip_proximity(analysis, intraday, recent_alerts, chart_read))
     out.extend(_detect_negative_gex_reversal(analysis, recent_alerts, chart_read))
     out.extend(_detect_level_rejection(analysis, recent_alerts, chart_read))
     out.extend(_detect_failed_break(analysis, recent_alerts, chart_read))
@@ -140,6 +143,24 @@ def detect_setups(
         cf = 1.0  # A5 (2026-12-01): charm score multiplier removed
     except Exception:
         cf = 1.0
+    # B1/B3/B4 (2026-12-01): every setup is scored by the evidence checklist,
+    # not by summed detector points (flow is one vote, never the margin).
+    # wall_rejection must show a closed-bar rejection candle in its direction.
+    from .signal_plan import checklist as _checklist, checklist_line as _cl_line
+    _last = (getattr(chart_read, "last_candle_state", "") or "").lower() if chart_read is not None else ""
+    _kept = []
+    for s in out:
+        if s.setup_type == "wall_rejection":
+            need = "rejection_top" if s.direction == "bearish" else "rejection_bottom"
+            if _last != need:
+                continue
+        s.detector_score = s.confidence
+        s.checklist = _checklist(s.setup_type, s.direction, s.spot_price, analysis,
+                                 chart_read, recent_alerts)
+        s.confidence = s.checklist["confidence"]
+        s.reasons = [_cl_line(s.checklist)] + list(s.reasons or [])
+        _kept.append(s)
+    out = _kept
     for s in out:
         s.raw_confidence = s.confidence
         if cf > 1.0 and s.setup_type in GEX_DRIVEN_TYPES:
@@ -212,6 +233,17 @@ def _detect_level_rejection(a: GexAnalysis, alerts: Optional[list[dict]],
     candidates = [l for l in near if
                   (direction == "bearish" and l.dist_bps >= -5) or
                   (direction == "bullish" and l.dist_bps <= 5)]
+    # B5 (2026-12-01): the closed rejection bar must actually TOUCH the level
+    # (within 5 bps) and CLOSE back on the trade side of it.
+    hi = getattr(chart_read, "last_bar_high", None)
+    lo = getattr(chart_read, "last_bar_low", None)
+    cl = getattr(chart_read, "last_bar_close", None)
+    if hi is None or lo is None or cl is None:
+        return []
+    if direction == "bearish":
+        candidates = [l for l in candidates if hi >= l.price * (1 - 0.0005) and cl < l.price]
+    else:
+        candidates = [l for l in candidates if lo <= l.price * (1 + 0.0005) and cl > l.price]
     if not candidates:
         return []
     primary = min(candidates, key=lambda l: abs(l.dist_bps))
@@ -507,6 +539,16 @@ def _detect_failed_break(a: GexAnalysis, alerts: Optional[list[dict]],
         breached_premium = [l for l in levels
                              if l.tier == "premium"
                              and abs(l.price - extreme_price) / spot * 100 <= 0.4]
+        # B5 (2026-12-01): a failed break needs a REAL break: the extreme
+        # printed beyond a premium level and spot is now back inside it.
+        if direction == "bearish":
+            breached_premium = [l for l in breached_premium
+                                if l.price < extreme_price and spot < l.price]
+        else:
+            breached_premium = [l for l in breached_premium
+                                if l.price > extreme_price and spot > l.price]
+        if not breached_premium:
+            return
         score = 60
         reasons = [
             f"{extreme_label} ${extreme_price:.2f} made {mins_since}m ago, "

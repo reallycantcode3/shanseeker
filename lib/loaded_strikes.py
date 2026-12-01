@@ -116,12 +116,16 @@ def _urgency_score(strike: float, per_exp_deltas: Optional[list[StrikeExpDelta]]
     # Dynamics direction at this strike (across all expirations) contributes the rest
     direction = "flat"
     total_delta = 0.0
+    mag_change = 0.0
     if per_exp_deltas:
         for d in per_exp_deltas:
             if abs(d.strike - strike) < 1e-6:
                 total_delta += d.delta
-        if abs(total_delta) > 0:
-            direction = "growing" if total_delta > 0 else "shrinking"
+                # B7 (2026-12-01): growth = MAGNITUDE change, sign-safe. A
+                # negative node getting more negative is growing, not shrinking.
+                mag_change += abs(d.net_gex_now) - abs(d.net_gex_then)
+        if abs(mag_change) > 0:
+            direction = "growing" if mag_change > 0 else "shrinking"
     dyn_pts = 0.0
     if direction == "growing":
         dyn_pts = 10.0
