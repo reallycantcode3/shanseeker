@@ -162,6 +162,38 @@ RUNNER_TRAIL_TIGHTEN = 2.00          # peak ≥ entry × 2.0 → tighten to 0.90
 RUNNER_TRAIL_TIGHT_FACTOR = 0.90
 
 
+# A4 (2026-12-01): 0DTE discipline.
+ZERO_DTE_FLATTEN_HHMM = 1545     # flatten anything expiring today at 15:45 ET
+ZERO_DTE_LAST_ENTRY_HHMM = 1500  # no new same-day-expiry entries after 15:00 ET
+
+
+def _et_hhmm(ts: float | None = None) -> int:
+    import zoneinfo, datetime as _dt
+    n = _dt.datetime.fromtimestamp(ts or time.time(), zoneinfo.ZoneInfo("America/New_York"))
+    return n.hour * 100 + n.minute
+
+
+def _expiry_from_symbol(symbol: str | None):
+    """OCC-style 'O:GOOGL261202C00330000' or 'GOOGL261202C00330000' -> date."""
+    import re, datetime as _dt
+    m = re.search(r"(\d{6})[CP]\d{8}$", symbol or "")
+    if not m:
+        return None
+    try:
+        return _dt.datetime.strptime(m.group(1), "%y%m%d").date()
+    except ValueError:
+        return None
+
+
+def _expires_today(symbol: str | None) -> bool:
+    import zoneinfo, datetime as _dt
+    exp = _expiry_from_symbol(symbol)
+    if exp is None:
+        return False
+    today = _dt.datetime.now(zoneinfo.ZoneInfo("America/New_York")).date()
+    return exp <= today
+
+
 def _time_stop_for(dte_at_open) -> float:
     """Time-stop window in seconds, by position horizon.
 
@@ -1579,9 +1611,28 @@ def update_open_positions(client) -> dict:
                         log.debug("early-take discord push failed: %s", _e)
                     continue
 
-                # ── 9. Adaptive time stop — 0DTE: 30m, weekly: 60m ──
+                # ── 8b. A4 (2026-12-01): never hold into expiry. Any position
+                # whose contract expires today is flattened at 15:45 ET. ──
+                if _expires_today(fresh["symbol"]) and _et_hhmm() >= ZERO_DTE_FLATTEN_HHMM:
+                    fill = current
+                    log.info("    paper: #%d %s EXPIRY FLATTEN 15:45 @ $%.2f",
+                             fresh["id"], fresh["underlying"], fill)
+                    _close_position_full(c, fresh, fill, "closed_time", now,
+                                         action_type="expiry_flatten",
+                                         trigger_reason="0DTE flatten 15:45 ET",
+                                         live_premium=current, effective_stop=eff_stop, peak=peak)
+                    stats["closes"] += 1
+                    stats["time_stops"] += 1
+                    continue
+
+                # ── 9. Time stop — base position only. A4: the runner (after
+                # the T1 partial, or once peak reached T2) exits on its trail
+                # or the expiry flatten, never on the clock. ──
+                _is_runner = (fresh["status"] == "partial_t1"
+                              or (RUNNER_ENABLED and fresh["realistic_t2"]
+                                  and peak >= fresh["realistic_t2"]))
                 ts_window = _time_stop_for(fresh["dte_at_open"])
-                if age_sec >= ts_window:
+                if age_sec >= ts_window and not _is_runner:
                     # Exit at CURRENT — a time stop is "get me out now", and
                     # now trades at current. The old peak-anchored fill
                     # (entry + 80% of peak excursion) booked exits the market

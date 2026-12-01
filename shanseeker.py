@@ -236,6 +236,21 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
                           confidence=s.confidence, trigger_ref=str(sid))
             return None
 
+        # A4 (2026-12-01): no new same-day-expiry entries after 15:00 ET.
+        try:
+            from lib.paper_trader import (_et_hhmm, ZERO_DTE_LAST_ENTRY_HHMM)
+            if expiry <= date.today() and _et_hhmm() >= ZERO_DTE_LAST_ENTRY_HHMM:
+                log.info("    paper: %s %s expires today, after 15:00 — skipping",
+                         s.ticker, sym)
+                log_decision(source="setup_high_conf", underlying=s.ticker,
+                              direction=s.direction,
+                              reason="0DTE entry after 15:00 ET (A4)",
+                              taken=False, setup_type=s.setup_type,
+                              confidence=s.confidence, trigger_ref=str(sid))
+                return None
+        except Exception as _e:
+            log.debug("    0DTE cutoff check failed: %s", _e)
+
         # T1/T2/stop premium computation — 0.5 delta proxy, direction-aware
         delta_proxy = 0.5
         und_t1_dist = (idea.target_1 - s.spot_price) if idea.target_1 else 0
@@ -633,21 +648,39 @@ def is_market_hours(now: datetime | None = None) -> bool:
 
 def _history_provider(ticker: str):
     now = time.time()
+    from lib.weekly_filter import filter_to_weekly as _ftw_h  # A2
     def provider(key: str):
         if key == "15m":
-            return snapshot_at_or_before(ticker, now - 15 * 60)
+            return _ftw_h(snapshot_at_or_before(ticker, now - 15 * 60))
         if key == "1h":
-            return snapshot_at_or_before(ticker, now - 60 * 60)
+            return _ftw_h(snapshot_at_or_before(ticker, now - 60 * 60))
         if key == "open":
-            return snapshot_at_open_today(ticker)
+            return _ftw_h(snapshot_at_open_today(ticker))
         if key == "prev_close":
-            return snapshot_at_prev_close(ticker)
+            return _ftw_h(snapshot_at_prev_close(ticker))
         if key == "3d":
-            return snapshot_n_days_ago(ticker, 3)
+            return _ftw_h(snapshot_n_days_ago(ticker, 3))
         if key == "1w":
-            return snapshot_n_days_ago(ticker, 5)
+            return _ftw_h(snapshot_n_days_ago(ticker, 5))
         return None
     return provider
+
+
+# A5 (2026-12-01): education time rules, applied to EVERY fire path.
+NO_FIRE_WINDOWS_ET = ((930, 1015), (1200, 1330))   # opening drive, lunch
+ZERO_DTE_LAST_FIRE_HHMM = 1500                      # no 0DTE signals after 15:00
+
+
+def _fire_time_block(horizon: str | None) -> str | None:
+    """Return a reason string if a fire is not allowed right now, else None."""
+    from lib.paper_trader import _et_hhmm
+    hhmm = _et_hhmm()
+    for a, b in NO_FIRE_WINDOWS_ET:
+        if a <= hhmm < b:
+            return f"time gate {a:04d}-{b:04d} ET"
+    if (horizon or "").lower() == "0dte" and hhmm >= ZERO_DTE_LAST_FIRE_HHMM:
+        return "0DTE after 15:00 ET"
+    return None
 
 
 def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
@@ -668,6 +701,13 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
         from lib.bullflow import Bullflow
         client = Bullflow()
     ticker = snap.ticker
+    # A2 (2026-12-01): alerts are built on the SAME weekly-filtered map the web
+    # UI shows (it used to analyze the raw all-expiry chain here).
+    try:
+        from lib.weekly_filter import filter_to_weekly as _ftw_a2
+        snap = _ftw_a2(snap) or snap
+    except Exception as _e:
+        log.debug("    weekly filter failed for %s: %s", ticker, _e)
     # Read chart context (cached 5m+daily bars + EMAs + trend). Enables the
     # wall_rejection-trend-cap calibration AND the intraday displacement layer
     # below. analyze_chart() has its own TTL cache so repeated calls per cycle
@@ -740,22 +780,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                 spot=s.spot_price,
             )
             candidate_ids[(s.setup_type, s.direction, s.target_strike)] = cid
-            # WATCHING Discord ping — bridges the gap between UI sidebar visibility
-            # (HIGH_CONF=78 threshold for the sidebar) and the FIRED event. Without
-            # this, the user sees a sidebar card with no Discord ping until/unless
-            # the confirm-gate eventually passes. Notifier dedupes by key so we
-            # don't re-ping the same setup every cycle.
-            if s.confidence >= 78:
-                try:
-                    from lib.notifier import notify_setup_watching
-                    notify_setup_watching(
-                        ticker=s.ticker, setup_type=s.setup_type,
-                        direction=s.direction, confidence=s.confidence,
-                        target_strike=s.target_strike, entry_spot=s.spot_price,
-                        thesis=s.thesis, horizon=s.horizon,
-                    )
-                except Exception:
-                    pass
+            # A6 (2026-12-01): no WATCHING Discord ping. One idea = one message (the fire).
         except Exception as e:
             log.debug("    candidate upsert failed for %s: %s", ticker, e)
 
@@ -798,6 +823,12 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             held += 1
             continue
         if macro_blocked:
+            held += 1
+            continue
+        _tb = _fire_time_block(s.horizon)
+        if _tb:
+            log.info("    [time gate] %s %s %s — %s, not fired", ticker,
+                     s.setup_type, s.direction, _tb)
             held += 1
             continue
 
@@ -1051,6 +1082,12 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                         except Exception:
                             pass
                         continue
+                    # A5: displacement fires obey the same time + macro gates.
+                    _tb = _fire_time_block("0dte")
+                    if _tb or macro_blocked:
+                        log.info("    disp %s %s %s — %s, not fired", ticker,
+                                 setup_type, ev.direction, _tb or "macro window")
+                        continue
                     thesis = (f"Return to 50% of {ev.timeframe} displacement "
                               f"(${ev.zone_bottom:.2f}-${ev.zone_top:.2f}, "
                               f"body {ev.body_mult:.1f}x avg)")
@@ -1142,19 +1179,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                              ticker, setup_type, ev.direction, ev.spot,
                              ev.fifty_pct, ev.zone_bottom, ev.zone_top,
                              ev.body_mult, ev.disp_vol_ratio)
-                    # Heads-up notification (firehose only — too noisy for friends)
-                    try:
-                        from lib.notifier import notify_approaching_displacement
-                        notify_approaching_displacement(
-                            ticker=ticker, setup_type=setup_type,
-                            direction=ev.direction, spot=ev.spot,
-                            fifty_pct=ev.fifty_pct,
-                            zone_bottom=ev.zone_bottom, zone_top=ev.zone_top,
-                            body_mult=ev.body_mult,
-                            vol_ratio=ev.disp_vol_ratio,
-                        )
-                    except Exception:
-                        pass
+                    # A6: no 'approaching' Discord heads-up.
                     # Persist as a watching-candidate so the UI watch feed picks it up.
                     try:
                         upsert_candidate(
@@ -1182,84 +1207,9 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
         except Exception as e:
             log.debug("    intraday displacement failed for %s: %s", ticker, e)
 
-    # FIRE-ON-CONFIRM FALLBACK: a candidate that was CONFIRMED on a prior cycle
-    # might not show up in this cycle's `actionable` list (GEX shifted, detector
-    # threshold not met, etc.). The thesis is still valid — confirm + fire-conf
-    # are both stale-safe markers. Fire it now rather than letting it drop.
-    # Today's evidence: NVDA + AAPL pin_magnet bullish, conf=100, both confirmed,
-    # both dropped without firing, both would have hit target.
-    if in_rth:
-        from lib.snapshots import (fetch_candidates,
-                                    log_pushed_alert_with_calibration as _log_alert)
-        try:
-            confirmed_now = [cd for cd in fetch_candidates(status="watching", limit=200)
-                             if cd.get("ticker") == ticker.upper()
-                             and cd.get("confirm_state") == "confirmed"
-                             and (cd.get("current_conf") or 0) >= fire_threshold
-                             and (cd.get("fired_alert_id") is None)]
-            # Skip any (setup_type, direction, target) we already fired this cycle.
-            fired_keys = {(s.setup_type, s.direction, s.target_strike)
-                          for s in actionable if s.confidence >= fire_threshold}
-            for cd in confirmed_now:
-                key = (cd["setup_type"], cd["direction"], cd.get("target_strike"))
-                if key in fired_keys:
-                    continue
-                # GATE PARITY (council find 2026-06-11): this fallback used to
-                # bypass both the hard-suppression list and the macro-event
-                # window — a suppressed flip_proximity bearish could confirm
-                # its way onto Discord, and fires could land mid-FOMC. Same
-                # gates as the main fire path apply here.
-                if (cd["setup_type"], cd["direction"]) in SUPPRESS_FIRE_PAIRS:
-                    continue
-                if macro_blocked:
-                    continue
-                entry = cd.get("current_spot") or cd.get("entry_spot_at_first_seen")
-                if not entry:
-                    continue
-                sid = _log_alert(
-                    ticker=ticker, setup_type=cd["setup_type"],
-                    direction=cd["direction"], horizon=cd.get("horizon", "0dte"),
-                    confidence=int(cd.get("current_conf") or 0),
-                    target_strike=cd.get("target_strike"),
-                    entry_spot=entry,
-                    thesis=f"{cd['setup_type']} {cd['direction']} (fire-on-confirm fallback)",
-                    reasons=[f"confirmed at cycle {cd.get('cycles_seen')}, "
-                             f"max_conf {cd.get('max_conf_seen')}, "
-                             f"setup no longer detected this cycle but thesis still valid"],
-                    flow_count=0, dedup_hours=4.0,
-                    raw_confidence=cd.get("raw_conf"),
-                    calibration_note=cd.get("calibration_note"),
-                )
-                if sid is not None:
-                    new_logged += 1
-                    try:
-                        mark_candidate_fired(cd["id"], alert_id=sid)
-                    except Exception:
-                        pass
-                    log.info("    FIRE-ON-CONFIRM %s [%s %s] conf=%s -> alert id=%d",
-                             ticker, cd["setup_type"], cd["direction"],
-                             cd.get("current_conf"), sid)
-                    # Shadow/auto-paper parity — these fires were previously
-                    # both ungated AND unmeasured (no shadow, no decision row).
-                    try:
-                        from types import SimpleNamespace as _SN
-                        _attempt_auto_paper(_SN(
-                            ticker=ticker, setup_type=cd["setup_type"],
-                            direction=cd["direction"],
-                            horizon=cd.get("horizon", "0dte"),
-                            confidence=int(cd.get("current_conf") or 0),
-                            target_strike=cd.get("target_strike"),
-                            spot_price=float(entry),
-                            thesis=f"{cd['setup_type']} (fire-on-confirm)",
-                            reasons=[], raw_confidence=cd.get("raw_conf"),
-                            calibration_note=cd.get("calibration_note") or "",
-                        ), analysis, sid, ticker, client,
-                            chart_read=chart_read, dynamics=dynamics,
-                            recent_flow=alerts)
-                    except Exception as _e:
-                        log.debug("    fire-on-confirm auto-paper failed: %s", _e)
-        except Exception as e:
-            log.debug("    fire-on-confirm fallback failed for %s: %s", ticker, e)
+    # A1 (2026-12-01): the FIRE-ON-CONFIRM FALLBACK was removed. It fired
+    # candidates the detectors no longer saw, at their stored (possibly
+    # months-old) spot. A setup fires only from this cycle's live detection.
 
     # Update P&L for all pending alerts on this ticker with latest spot
     try:
@@ -1311,6 +1261,10 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             log.info("    LIFECYCLE %s alert#%s %s -> %s  (%s)",
                      ticker, t["alert"].get("id"), t["prev_state"] or "—",
                      t["new_state"], t.get("reason") or "")
+            # A6: only terminal outcomes reach Discord, once (state changes
+            # are stored, so a terminal state cannot transition again).
+            if t["new_state"] not in ("hit_target", "invalidated", "stopped_out"):
+                continue
             try:
                 notify_lifecycle_transition(
                     alert=t["alert"], prev_state=t["prev_state"],
@@ -1460,8 +1414,15 @@ def main(market_hours_only: bool = True):
     import threading
     threading.Thread(target=_position_mgmt_loop, name="paper-mgmt",
                      daemon=True).start()
+    # A1: no candidate survives a restart.
+    try:
+        from lib.snapshots import drop_all_watching_candidates
+        log.info("Startup: dropped %d watching candidates from before this start",
+                 drop_all_watching_candidates())
+    except Exception as e:
+        log.warning("startup candidate sweep failed: %s", e)
     initial = current_watchlist()
-    log.info("Mimir started — %d tickers, %.1fs per call",
+    log.info("ShanSeeker started — %d tickers, %.1fs per call",
              len(initial), NETGEX_INTERVAL_SEC)
     log.info("Initial tickers: %s", ", ".join(initial))
     # Surface today's macro events so we know what suppression windows to expect

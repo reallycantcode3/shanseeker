@@ -118,6 +118,10 @@ def _setup_embed(*, ticker: str, setup_type: str, direction: str,
                   reasons: Optional[list] = None,
                   horizon: str = "0dte",
                   alert_id: Optional[int] = None) -> dict:
+    # A7 (2026-12-01): no PROVEN / edge label. The grade was computed on
+    # underlying target touches each detector set itself (circular) and
+    # contradicted the +20% contract win definition.
+    edge_grade = edge_n = edge_win_rate = None
     arrow = "▲" if direction == "bullish" else "▼"
     color = COLOR_PROVEN if edge_grade == "PROVEN" else (
         COLOR_BULLISH if direction == "bullish" else COLOR_BEARISH)
@@ -259,7 +263,7 @@ def notify_setup_fire(*, ticker: str, setup_type: str, direction: str,
         _post(WEBHOOK_FIREHOSE, payload)
 
     # Proven channel: only PROVEN-grade
-    if WEBHOOK_PROVEN and edge_grade == "PROVEN":
+    if False and WEBHOOK_PROVEN and edge_grade == "PROVEN":  # A7: proven channel off
         _post(WEBHOOK_PROVEN, payload)
 
 

@@ -71,7 +71,7 @@ class TestHonestMode(unittest.TestCase):
         # Safety cap is a risk control, not an offset — must survive honest mode.
         cal, bd = cc.calibrate(99, "wall_rejection", "bullish", "NVDA",
                                ts=1.7e9, trend_direction="bearish")
-        self.assertEqual(cal, 85)
+        self.assertEqual(cal, cc.WALL_VS_TREND_CAP)   # A8: 80, below the fire bar
         self.assertTrue(bd["wall_cap_applied"])
 
 

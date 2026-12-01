@@ -1045,6 +1045,19 @@ def log_pushed_alert(
         ).fetchone()
         if existing:
             return None
+        # A6 (2026-12-01): one idea = one alert. Any other setup type on the
+        # same ticker + direction within IDEA_DEDUP_MIN is the same idea
+        # (one candle used to spawn up to four setups). big_print is an
+        # observation and neither blocks nor is blocked.
+        if setup_type != "big_print":
+            same_idea = c.execute(
+                """SELECT id FROM alerts_log
+                   WHERE ticker = ? AND direction = ? AND setup_type != 'big_print'
+                   AND fired_at >= ?""",
+                (ticker.upper(), direction, now - IDEA_DEDUP_MIN * 60),
+            ).fetchone()
+            if same_idea:
+                return None
         cur = c.execute(
             """INSERT INTO alerts_log
                (fired_at, ticker, setup_type, direction, horizon, confidence,
@@ -1062,6 +1075,7 @@ def log_pushed_alert(
 
 # ---------- setup_candidates: watching -> fired -> dropped lifecycle ----------
 
+IDEA_DEDUP_MIN = 30          # A6: same ticker+direction within 30 min = same idea
 WATCH_THRESHOLD = 60         # below this we don't even log
 FIRE_THRESHOLD = 75          # >= this triggers the actual alert
 STALE_SECONDS = 30 * 60      # not re-seen for 30 min -> dropped
@@ -1144,7 +1158,7 @@ def upsert_candidate(
             """SELECT id, current_conf, max_conf_seen, cycles_seen, status,
                       conf_history_json, first_seen, entry_spot_at_first_seen,
                       confirm_state, confirm_fav_pct, confirm_adv_pct,
-                      confirm_first_touch, confirm_anchor_spot
+                      confirm_first_touch, confirm_anchor_spot, last_seen
                  FROM setup_candidates
                 WHERE ticker=? AND setup_type=? AND direction=?
                   AND COALESCE(target_strike,-1)=COALESCE(?,-1)
@@ -1152,6 +1166,14 @@ def upsert_candidate(
             (ticker.upper(), setup_type, direction, target_strike),
         ).fetchone()
 
+        # A1 (2026-12-01): a watching row only continues if it was seen
+        # recently AND in the same ET session. Anything older is closed and a
+        # fresh candidate starts, so no months-old anchor/spot/confirm can
+        # carry into today.
+        if existing and existing["status"] == "watching" and not _candidate_is_fresh(existing["last_seen"], now):
+            c.execute("UPDATE setup_candidates SET status='dropped', dropped_at=? WHERE id=?",
+                      (now, existing["id"]))
+            existing = None
         if existing and existing["status"] == "watching":
             # update in place
             try:
@@ -1204,6 +1226,10 @@ def upsert_candidate(
                 new_fav = max(prev_fav, fav)
                 new_adv = max(prev_adv, adv)
                 state = prev_state
+                if prev_state == "confirmed" and new_adv >= CONFIRM_STOP_PCT:
+                    # A1: confirmation is not sticky. Price ran through the
+                    # stop after confirming -> the thesis is broken.
+                    state = "rejected"
                 if prev_state == "pending":
                     fav_crossed = prev_fav < CONFIRM_FAVORABLE_PCT <= new_fav
                     adv_crossed = prev_adv < CONFIRM_STOP_PCT <= new_adv
@@ -1283,6 +1309,30 @@ def candidate_confirm_state(candidate_id: int) -> dict:
             (candidate_id,),
         ).fetchone()
         return dict(row) if row else {}
+
+
+def _et_date(ts: float) -> str:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.fromtimestamp(ts, ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+
+
+def _candidate_is_fresh(last_seen: float | None, now: float) -> bool:
+    """A1: same ET session and seen within STALE_SECONDS."""
+    if not last_seen:
+        return False
+    return (now - last_seen) <= STALE_SECONDS and _et_date(last_seen) == _et_date(now)
+
+
+def drop_all_watching_candidates(now: float | None = None) -> int:
+    """A1: called once at collector startup. Every candidate must be re-seen
+    by a detector in this process before it can confirm or fire."""
+    now = now if now is not None else time.time()
+    with connect() as c:
+        cur = c.execute(
+            "UPDATE setup_candidates SET status='dropped', dropped_at=? WHERE status='watching'",
+            (now,))
+        return cur.rowcount
 
 
 def sweep_stale_candidates(now: float | None = None) -> int:

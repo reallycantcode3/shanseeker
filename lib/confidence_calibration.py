@@ -181,6 +181,9 @@ except Exception:
     pass
 
 
+
+WALL_VS_TREND_CAP = 80   # A8: below the 85 fire bar, so a counter-trend wall_rejection cannot fire
+
 def _hour_et(ts: Optional[float] = None) -> int:
     if ts is None:
         ts = datetime.now(tz=timezone.utc).timestamp()
@@ -261,8 +264,10 @@ def calibrate(
     if (setup_type == "wall_rejection" and trend_direction
             and trend_direction != direction
             and {trend_direction, direction} == {"bullish", "bearish"}):
-        if total > 85:
-            total = 85
+        # A8 (2026-12-01): the cap used to be 85 == the fire bar, so it never
+        # blocked anything. 80 makes it a real veto.
+        if total > WALL_VS_TREND_CAP:
+            total = WALL_VS_TREND_CAP
             wall_cap_applied = True
 
     calibrated = max(0, min(100, total))

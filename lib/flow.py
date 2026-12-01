@@ -48,13 +48,9 @@ def _maybe_journal(alert: FlowAlert) -> None:
     except Exception as e:
         log.warning("  journal capture failed: %s", e)
 
-    # Paper trader: also consider taking this trade with the system's $500 bankroll.
-    # Note: we don't know the conflict status of the GEX setups here (that requires
-    # an analysis lookup), so we pass False — the setup-side hook handles conflicts.
-    try:
-        paper_consider_alert(alert_dict, tier, plan.to_dict(), is_ticker_conflicted=False)
-    except Exception as e:
-        log.warning("  paper trade consideration failed: %s", e)
+    # A3 (2026-12-01): flow is evidence, never the trigger. Flow alerts no
+    # longer open paper trades on their own; the journal row above keeps the
+    # measurement.
 
 
 def run_stream(client: Bullflow | None = None, tickers: Iterable[str] = ALL_TICKERS) -> None:

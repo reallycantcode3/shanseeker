@@ -50,7 +50,7 @@ log = logging.getLogger("big_print")
 WHALE_PREMIUM = 1_000_000       # >=$1M = WHALE tier (the +33% follow-play bucket)
 CAMPAIGN_PREMIUM = 600_000      # campaign floor (raised from $400k — <$1M held -19%)
 CAMPAIGN_LOTS = 1_000
-FIXED_CONFIDENCE = 88           # tracked + visible, below the 95 auto-paper bar
+FIXED_CONFIDENCE = 70           # A3 (2026-12-01): observation only, below the 85 fire bar
 DEDUP_HOURS = 4.0
 
 
@@ -169,8 +169,7 @@ def _process(alert) -> Optional[int]:
         thesis=thesis, reasons=reasons, flow_count=1,
         dedup_hours=DEDUP_HOURS,
         raw_confidence=FIXED_CONFIDENCE,
-        calibration_note="big_print fixed-conf 88 (unvalidated — earns "
-                          "promotion via tracked outcomes)",
+        calibration_note="big_print observation (A3: flow never triggers)",
     )
     if sid is None:
         return None   # dedup — same print campaign already alerted
@@ -192,15 +191,6 @@ def _process(alert) -> Optional[int]:
 
     log.info("🚨 BIG PRINT %s: %s — alert id=%d", ticker, thesis, sid)
 
-    # Discord ping through the standard fire notifier (firehose channel).
-    try:
-        from .notifier import notify_setup_fire
-        notify_setup_fire(
-            ticker=ticker, setup_type="big_print", direction=direction,
-            confidence=FIXED_CONFIDENCE, target_strike=strike,
-            entry_spot=spot, thesis=thesis, reasons=reasons,
-            horizon=horizon, alert_id=sid,
-        )
-    except Exception as e:
-        log.debug("big print notify failed: %s", e)
+    # A3 (2026-12-01): no Discord fire for a print. It is evidence on the
+    # feed, not a signal.
     return sid

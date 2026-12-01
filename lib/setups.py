@@ -137,7 +137,7 @@ def detect_setups(
                          "negative_gex_reversal"}
     try:
         from .timing import charm_acceleration_factor
-        cf = charm_acceleration_factor()
+        cf = 1.0  # A5 (2026-12-01): charm score multiplier removed
     except Exception:
         cf = 1.0
     for s in out:
@@ -899,7 +899,7 @@ def _detect_gamma_squeeze(a: GexAnalysis, d: Optional[GexDynamics], alerts: Opti
         # close magnifies dealer chasing. Boost only inside charm windows.
         try:
             from .timing import charm_acceleration_factor, charm_window_label
-            cf = charm_acceleration_factor()
+            cf = 1.0  # A5 (2026-12-01): charm score multiplier removed
             if cf > 1.0:
                 score = int(min(GAMMA_SQUEEZE_CONF_CEILING, score * cf))
                 reasons.append(f"{charm_window_label()} (charm ×{cf:.2f})")
@@ -936,7 +936,7 @@ def _detect_gamma_squeeze(a: GexAnalysis, d: Optional[GexDynamics], alerts: Opti
             reasons.append(f"Price already falling: {d.spot_change_pct:+.2f}% in window")
         try:
             from .timing import charm_acceleration_factor, charm_window_label
-            cf = charm_acceleration_factor()
+            cf = 1.0  # A5 (2026-12-01): charm score multiplier removed
             if cf > 1.0:
                 score = int(min(GAMMA_SQUEEZE_CONF_CEILING, score * cf))
                 reasons.append(f"{charm_window_label()} (charm ×{cf:.2f})")
