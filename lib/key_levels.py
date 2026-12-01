@@ -32,6 +32,8 @@ class KeyLevel:
     role: str            # "resistance" | "support"
     tier: str            # "premium" | "standard"
     note: str = ""       # optional explainer
+    strength: int = 1    # Levels v2: 1 + premium + extra sources merged into this cluster
+    sources: str = ""    # Levels v2: every source merged here, e.g. "PDH + Ceiling +GEX"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -40,7 +42,15 @@ class KeyLevel:
 # Premium-tier levels: the ones day traders consistently respect.
 # Rejection setups at these levels get a confidence bonus.
 PREMIUM_NAMES = {"PDH", "PDL", "PMH", "PML", "+GEX wall", "-GEX wall",
-                 "Call wall", "Put wall", "VWAP"}
+                 "Call wall", "Put wall", "VWAP",
+                 # Levels v2 (2026-12-01): day extremes + the Heatseeker map
+                 "Today H", "Today L", "King", "Floor", "Ceiling", "Gatekeeper"}
+
+# Levels v2: GEX nodes are ranked by ABSOLUTE size against the ticker's own book.
+NODE_WINDOW_PCT = 3.0        # only nodes within +/-3% of spot
+NODE_MIN_FRACTION = 0.20     # a node counts at >= 20% of the biggest |net| in the window
+GATEKEEPER_FRACTION = 0.25   # a gatekeeper is >= 1/4 of the king, between spot and the king
+CLUSTER_BPS = 6              # levels within 6 bps merge into one cluster
 
 
 def _level(name: str, price: Optional[float], spot: float,
@@ -84,39 +94,89 @@ def build_key_levels(
             lvl = _level(name, getattr(chart_read, attr, None), spot, "chart", note)
             if lvl: out.append(lvl)
 
-    # --- GEX levels ---
-    if analysis.gamma_flip:
-        lvl = _level("γ FLIP", analysis.gamma_flip, spot, "gex",
-                     "regime change strike")
-        if lvl: out.append(lvl)
-    # Closest two walls each side, named by side so day traders recognize them.
-    # +GEX wall above spot = "Call wall" (dealer call supply zone).
-    # -GEX wall below spot = "Put wall" (dealer put demand zone).
-    for w in (analysis.walls_above[:2] if analysis.walls_above else []):
-        if w.net_gex >= 0:
-            name, note = "Call wall", f"+{w.net_gex/1e9:.2f}B call gamma above spot"
-        else:
-            name, note = "-GEX wall", f"{w.net_gex/1e9:.2f}B put gamma above spot"
-        lvl = _level(name, w.strike, spot, "gex", note)
-        if lvl: out.append(lvl)
-    for w in (analysis.walls_below[:2] if analysis.walls_below else []):
-        if w.net_gex < 0:
-            name, note = "Put wall", f"{w.net_gex/1e9:.2f}B put gamma below spot"
-        else:
-            name, note = "+GEX wall", f"+{w.net_gex/1e9:.2f}B call gamma below spot"
-        lvl = _level(name, w.strike, spot, "gex", note)
+    # --- GEX levels (Levels v2, 2026-12-01) ---
+    # The gamma flip is a cumulative-sum artifact (moves with whatever expiries
+    # are included), so it is no longer a level. Nodes are ranked by |net| and
+    # sized against this ticker's own book: King (largest), Floor / Ceiling
+    # (largest below / above), Gatekeepers (>= 1/4 king between spot and king),
+    # other significant nodes as standard levels.
+    for name, price, note in gex_map_levels(analysis):
+        lvl = _level(name, price, spot, "gex", note)
         if lvl: out.append(lvl)
 
-    # De-dupe by price (within 0.05% — different sources sometimes land on same level)
-    deduped: list[KeyLevel] = []
+    # Cluster: levels within CLUSTER_BPS merge. The highest-priority member names
+    # the cluster; strength = 1 + premium + each extra source (confluence).
+    prio = {"King": 0, "Ceiling": 1, "Floor": 1, "PDH": 2, "PDL": 2, "Today H": 2, "Today L": 2,
+            "Gatekeeper": 3, "PMH": 4, "PML": 4, "VWAP": 4}
+    out.sort(key=lambda l: l.price)
+    clusters: list[list[KeyLevel]] = []
     for l in out:
-        if any(abs(l.price - d.price) / max(spot, 1) * 100 < 0.05 for d in deduped):
-            continue
-        deduped.append(l)
+        if clusters and abs(l.price - clusters[-1][0].price) / max(spot, 1) * 10000 <= CLUSTER_BPS:
+            clusters[-1].append(l)
+        else:
+            clusters.append([l])
+    deduped: list[KeyLevel] = []
+    for cl in clusters:
+        head = min(cl, key=lambda l: (prio.get(l.name, 9), abs(l.dist_bps)))
+        premium = any(l.tier == "premium" for l in cl)
+        head.tier = "premium" if premium else head.tier
+        head.strength = 1 + int(premium) + (len(cl) - 1)
+        head.sources = " + ".join(dict.fromkeys(l.name for l in cl))
+        if len(cl) > 1:
+            head.note = (head.note + f" | confluence: {head.sources}").strip(" |")
+        deduped.append(head)
 
     # Sort by absolute proximity to spot, return top N
     deduped.sort(key=lambda l: abs(l.dist_bps))
     return deduped[:max_levels]
+
+
+def significant_nodes(analysis) -> list[tuple[float, float]]:
+    """(strike, net) for nodes >= NODE_MIN_FRACTION of the largest |net| within
+    NODE_WINDOW_PCT of spot (book-relative, absolute-value ranked)."""
+    aggs = getattr(analysis, "aggregates", None) or []
+    spot = getattr(analysis, "spot_price", 0) or 0
+    if not aggs or spot <= 0:
+        return []
+    near = [a for a in aggs if abs(a.strike - spot) / spot * 100 <= NODE_WINDOW_PCT]
+    if not near:
+        return []
+    biggest = max(abs(a.net_gex) for a in near) or 0
+    if biggest <= 0:
+        return []
+    return [(a.strike, a.net_gex) for a in near if abs(a.net_gex) >= NODE_MIN_FRACTION * biggest]
+
+
+def gex_map_levels(analysis) -> list[tuple[str, float, str]]:
+    """Heatseeker-style map: King, Ceiling, Floor, Gatekeepers, other nodes."""
+    nodes = significant_nodes(analysis)
+    spot = getattr(analysis, "spot_price", 0) or 0
+    if not nodes or spot <= 0:
+        return []
+    fmt = lambda n: f"{'+' if n >= 0 else '-'}{abs(n)/1e6:,.0f}M"
+    king = max(nodes, key=lambda x: abs(x[1]))
+    above = [x for x in nodes if x[0] > spot]
+    below = [x for x in nodes if x[0] < spot]
+    ceiling = max(above, key=lambda x: abs(x[1])) if above else None
+    floor = max(below, key=lambda x: abs(x[1])) if below else None
+    out: list[tuple[str, float, str]] = []
+    used = set()
+    out.append(("King", king[0], f"largest node {fmt(king[1])} ({'pin/slow' if king[1] >= 0 else 'speed/overshoot'})"))
+    used.add(king[0])
+    for nm, x in (("Ceiling", ceiling), ("Floor", floor)):
+        if x and x[0] not in used:
+            out.append((nm, x[0], f"largest node {'above' if nm == 'Ceiling' else 'below'} {fmt(x[1])}"))
+            used.add(x[0])
+    lo, hi = sorted((spot, king[0]))
+    for k, n in nodes:
+        if k in used:
+            continue
+        if lo < k < hi and abs(n) >= GATEKEEPER_FRACTION * abs(king[1]):
+            out.append(("Gatekeeper", k, f"checkpoint toward the king {fmt(n)}"))
+        else:
+            out.append(("+GEX node" if n >= 0 else "-GEX node", k, f"node {fmt(n)}"))
+        used.add(k)
+    return out
 
 
 def near_levels(levels: Iterable[KeyLevel], max_bps: int = 25) -> list[KeyLevel]:

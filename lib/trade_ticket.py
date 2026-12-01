@@ -126,6 +126,7 @@ def build_tickets(window_min: int = TICKET_WINDOW_MIN, limit: int = 8) -> list[d
             """SELECT * FROM alerts_log
                 WHERE fired_at >= ? AND status = 'pending'
                   AND confidence >= 85
+                  AND COALESCE(visibility, 'shown') = 'shown'   -- 2026-12-01: quiet signals never become tickets
                   AND direction IN ('bullish','bearish')
                   AND option_symbol_at_fire IS NOT NULL
                 ORDER BY fired_at DESC LIMIT ?""",

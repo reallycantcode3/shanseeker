@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Performance — ShanSeeker{% endblock %}
+{% block content %}
+<div style="padding:16px 20px; max-width:1200px;">
+  <h1 style="margin:0 0 4px 0;">Signal performance</h1>
+  <div class="muted" style="font-size:12px; margin-bottom:12px;">
+    Signals with a plan (from 2026-12-01), last {{ days }} days: {{ perf.n }} signals over {{ perf.days }} trading days.
+    Plan result = T1 or the stop, whichever the spot touched first (snapshot spot, ~2-3 min granularity); open plans close at the horizon price.
+    R = move / plan risk. Option win = contract peaked +20% or more.
+    <a href="{{ url_for('signals_csv') }}">Download CSV</a> · <a href="{{ url_for('alerts_log_page') }}">Alerts log</a>
+  </div>
+  {% if not perf.n %}
+    <div class="panel" style="padding:14px;">No plan-era signals yet. Data starts collecting from the next session.</div>
+  {% else %}
+  {% macro cells(m) %}
+    <td>{{ m.n }}</td><td>{{ m.days }}</td><td>{{ m.resolved }}{% if m.open %} <span class="muted">(+{{ m.open }} open)</span>{% endif %}</td>
+    <td class="bull">{% if m.t1_pct is not none %}{{ "%.0f"|format(m.t1_pct) }}%{% else %}—{% endif %}</td>
+    <td class="bear">{% if m.stop_pct is not none %}{{ "%.0f"|format(m.stop_pct) }}%{% else %}—{% endif %}</td>
+    <td class="{{ 'bull' if (m.avg_r or 0) > 0 else 'bear' }}">{% if m.avg_r is not none %}{{ "%+.2f"|format(m.avg_r) }}R{% else %}—{% endif %}</td>
+    <td>{% if m.avg_best_r is not none %}{{ "%+.2f"|format(m.avg_best_r) }}R{% else %}—{% endif %}</td>
+    <td>{% if m.opt_win_pct is not none %}{{ "%.0f"|format(m.opt_win_pct) }}% <span class="muted">(n={{ m.opt_n }})</span>{% else %}—{% endif %}</td>
+    <td>{% if m.opt_avg_peak is not none %}{{ "%+.0f"|format(m.opt_avg_peak) }}%{% else %}—{% endif %}</td>
+  {% endmacro %}
+  <div class="panel" style="padding:10px 14px; margin-bottom:12px;">
+    <table class="data-table" style="width:100%; font-size:12px;">
+      <thead><tr><th>Group</th><th>Signals</th><th>Days</th><th>Resolved</th><th>T1 first</th><th>Stop first</th><th>Avg R</th><th>Avg best R</th><th>Option +20%</th><th>Avg option peak</th></tr></thead>
+      <tbody><tr style="font-weight:700;"><td>All</td>{{ cells(perf.all) }}</tr></tbody>
+    </table>
+  </div>
+  {% for title, rows in perf.groups.items() %}
+  <div class="panel" style="padding:10px 14px; margin-bottom:12px;">
+    <h3 style="margin:0 0 6px 0; font-size:14px;">{{ title }}</h3>
+    <table class="data-table" style="width:100%; font-size:12px;">
+      <thead><tr><th>{{ title }}</th><th>Signals</th><th>Days</th><th>Resolved</th><th>T1 first</th><th>Stop first</th><th>Avg R</th><th>Avg best R</th><th>Option +20%</th><th>Avg option peak</th></tr></thead>
+      <tbody>
+      {% for name, m in rows %}<tr><td>{{ name }}</td>{{ cells(m) }}</tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endfor %}
+  <div class="muted" style="font-size:11px;">Read a group only once it has 20+ resolved signals over 5+ days; fewer is noise.</div>
+  {% endif %}
+</div>
+{% endblock %}

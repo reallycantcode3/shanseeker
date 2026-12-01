@@ -390,3 +390,72 @@ def build_edge_report() -> dict:
         "worst": worst,
         "divergences": divergences,
     }
+
+
+# ---------- Signal performance (2026-12-01): plan-era signals, shown vs quiet ----------
+
+def signal_performance(days: int = 60) -> dict:
+    """Group plan-era signals (those with a plan) and score them on the plan
+    (T1 before stop, R multiples) and on the option (+20% peak).
+    Returns {"groups": {name: [row, ...]}, "n": total, "days": distinct days}."""
+    import json as _json
+    import time as _time
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _Z
+    from .snapshots import connect as _connect
+    et = _Z("America/New_York")
+    since = _time.time() - days * 86400
+    with _connect() as c:
+        rows = [dict(r) for r in c.execute(
+            """SELECT * FROM alerts_log WHERE plan_result IS NOT NULL AND fired_at >= ?""",
+            (since,)).fetchall()]
+    for r in rows:
+        d = _dt.fromtimestamp(r["fired_at"], et)
+        r["_day"] = d.strftime("%Y-%m-%d")
+        hm = d.hour * 100 + d.minute
+        r["_time"] = ("09:30-10:15" if hm < 1015 else "10:15-12:00" if hm < 1200 else
+                      "12:00-14:00" if hm < 1400 else "14:00-15:00" if hm < 1500 else "15:00-16:00")
+        try:
+            ck = _json.loads(r.get("checklist_json") or "{}")
+        except Exception:
+            ck = {}
+        r["_votes"] = f"{ck.get('votes', '?')}/3"
+        try:
+            pl = _json.loads(r.get("plan_json") or "{}")
+        except Exception:
+            pl = {}
+        lab = (pl.get("deflection_label") or "none").split(" +")[0]
+        r["_level"] = lab.split(" $")[0]
+        p0, pk = r.get("option_premium_at_fire"), r.get("option_premium_peak")
+        r["_opt_peak"] = ((pk / p0 - 1) * 100) if (p0 and pk) else None
+
+    def summarize(items):
+        res = [x for x in items if x["plan_result"] != "open"]
+        rs = [x["plan_r_close"] for x in res if x.get("plan_r_close") is not None]
+        best = [x["plan_r_max"] for x in items if x.get("plan_r_max") is not None]
+        opt = [x["_opt_peak"] for x in items if x["_opt_peak"] is not None]
+        n = len(items)
+        return {
+            "n": n, "days": len({x["_day"] for x in items}), "resolved": len(res),
+            "open": n - len(res),
+            "t1_pct": (100 * sum(x["plan_result"] == "t1" for x in res) / len(res)) if res else None,
+            "stop_pct": (100 * sum(x["plan_result"] == "stop" for x in res) / len(res)) if res else None,
+            "avg_r": (sum(rs) / len(rs)) if rs else None,
+            "avg_best_r": (sum(best) / len(best)) if best else None,
+            "opt_n": len(opt),
+            "opt_win_pct": (100 * sum(o >= 20 for o in opt) / len(opt)) if opt else None,
+            "opt_avg_peak": (sum(opt) / len(opt)) if opt else None,
+        }
+
+    groups = {}
+    for title, key in (("Shown vs quiet", "visibility"), ("Tag", "signal_tag"),
+                       ("Setup", "setup_type"), ("Checklist votes", "_votes"),
+                       ("Plan gate (R:R)", "plan_gate"), ("Deflection level", "_level"),
+                       ("Time of day (ET)", "_time")):
+        buckets = {}
+        for r in rows:
+            buckets.setdefault(r.get(key) or "—", []).append(r)
+        groups[title] = sorted(
+            ([k, summarize(v)] for k, v in buckets.items()), key=lambda kv: -kv[1]["n"])
+    return {"groups": groups, "n": len(rows), "days": len({r["_day"] for r in rows}),
+            "all": summarize(rows) if rows else None}

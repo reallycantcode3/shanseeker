@@ -965,6 +965,37 @@ def today_page():
     )
 
 
+@app.route("/moc")
+def moc_page():
+    """SPX MOC calculator: what is known about the close, with tested hit rates. No orders, no alerts."""
+    return render_template("moc.html")
+
+
+@app.route("/api/moc")
+def api_moc():
+    """Reads the moc_* tables and lib/moc_*.json only. No vendor call here (shared Bullflow key)."""
+    from lib import moc
+    try:
+        return jsonify(moc.state())
+    except Exception as e:
+        return jsonify({"error": str(e)[:200]}), 500
+
+
+@app.route("/api/moc/imbalance", methods=["POST"])
+def api_moc_imbalance():
+    """Save today's published MOC imbalance from pasted text (the free public source is not always posted)."""
+    from lib import moc
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "send JSON"}), 400
+    text = str((request.get_json(silent=True) or {}).get("text") or "")[:600]
+    got = moc.parse_imbalance(text if "MOC" in text.upper() else "MOC " + text)
+    if not got:
+        return jsonify({"ok": False, "error": "could not read an S&P 500 number"}), 400
+    got.update(posted_at=None, raw=" ".join(text.split())[:200])
+    moc.save_imbalance(moc._now().strftime("%Y-%m-%d"), got, source="manual")
+    return jsonify({"ok": True, "saved": got})
+
+
 @app.route("/scan")
 def gex_scan_page():
     """GEX map scanner — PM-style structural scan with heatmap grids."""
@@ -1150,6 +1181,40 @@ def _mimir_positions_by_alert(alert_ids):
     return out
 
 
+@app.route("/performance")
+def performance_page():
+    """2026-12-01: what the collected signals did - shown vs quiet, tag, setup,
+    checklist votes, R:R gate, level type, time of day."""
+    from lib.edge_report import signal_performance
+    days = int(request.args.get("days", 60))
+    perf = signal_performance(days=days)
+    return render_template("performance.html", perf=perf, days=days)
+
+
+@app.route("/api/signals.csv")
+def signals_csv():
+    """Download every plan-era signal with its plan, checklist, tag and outcome."""
+    import csv, io
+    from lib.snapshots import connect as _connect
+    cols = ["id", "fired_at", "ticker", "setup_type", "direction", "horizon", "signal_tag",
+            "visibility", "confidence", "entry_spot", "plan_stop", "plan_t1", "plan_rr",
+            "plan_gate", "plan_result", "plan_r_close", "plan_r_max", "plan_r_min",
+            "option_symbol_at_fire", "option_premium_at_fire", "option_premium_peak",
+            "mfe_session_pct", "mae_session_pct", "fin_session_pct", "gex_sign_at_fire",
+            "checklist_json", "plan_json", "contract_json", "thesis"]
+    with _connect() as c:
+        rows = c.execute(f"SELECT {', '.join(cols)} FROM alerts_log WHERE plan_json IS NOT NULL "
+                         "ORDER BY fired_at").fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(cols)
+    for r in rows:
+        w.writerow([r[k] for k in cols])
+    from flask import Response
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=shanseeker_signals.csv"})
+
+
 @app.route("/alerts-log")
 def alerts_log_page():
     """Journal of every fired alert with status + return tracking."""
@@ -1166,6 +1231,14 @@ def alerts_log_page():
 
     rows = fetch_alerts_log(since_unix=since, limit=2000,
                              ticker=ticker_filter, status=status_filter)
+    # 2026-12-01: default view = SHOWN (high-confidence) signals plus pre-tag
+    # history; ?view=all adds the quietly collected ones, ?view=quiet only those.
+    view = request.args.get("view", "shown")
+    n_quiet = len([r for r in rows if r.get("visibility") == "quiet"])
+    if view == "shown":
+        rows = [r for r in rows if r.get("visibility") != "quiet"]
+    elif view == "quiet":
+        rows = [r for r in rows if r.get("visibility") == "quiet"]
     # Package B (2026-12-01): decode the per-alert plan / checklist / contract /
     # reasons so the log shows the full reasoning behind every signal.
     import json as _json
@@ -1232,7 +1305,7 @@ def alerts_log_page():
 
     return render_template(
         "alerts_log.html",
-        rows=rows,
+        rows=rows, view=view, n_quiet=n_quiet,
         daily_cards=daily_cards,
         total=total, pending=pending, hit=hit, expired=expired,
         days=days,
@@ -3091,7 +3164,7 @@ def api_sidebar():
     arriving here is direction-dominant. We further filter to HIGH_CONF for the
     sidebar so it only surfaces TRUE actionable signals.
     """
-    HIGH_CONF = 78  # raised from 70 — sidebar = "act on this" tier only
+    HIGH_CONF = 100  # 2026-12-01: sidebar shows only full-checklist (3/3) setups; the rest are collected quietly
     setups_out = []
     seen = set()
     for t in ALL_TICKERS:

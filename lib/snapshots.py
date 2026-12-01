@@ -556,6 +556,14 @@ def _migrate_alerts_log(conn: sqlite3.Connection) -> None:
         ("plan_json", "TEXT"),
         ("checklist_json", "TEXT"),
         ("contract_json", "TEXT"),             # chosen contract: symbol, bid, ask, delta, source, tradable
+        # 2026-12-01: tags, visibility and plan outcome (data collection)
+        ("visibility", "TEXT"),                # 'shown' (high-confidence, pushed) | 'quiet' (collected only)
+        ("signal_tag", "TEXT"),                # 'SCALP LONG' | 'SCALP SHORT' | 'BIG LONG' | 'BIG SHORT'
+        ("plan_result", "TEXT"),               # 'open' | 't1' | 'stop' | 'close' (horizon ended)
+        ("plan_result_at", "REAL"),
+        ("plan_r_close", "REAL"),              # R multiple at the result (t1 = +rr, stop = -1)
+        ("plan_r_max", "REAL"),                # best excursion in R units
+        ("plan_r_min", "REAL"),                # worst excursion in R units
     ]
     existing = {r[1] for r in conn.execute("PRAGMA table_info(alerts_log)").fetchall()}
     for name, sqltype in new_cols:
@@ -892,15 +900,20 @@ def save_flow_alert(alert) -> bool:
 
 # ---------- pushed alerts log (setup firings + outcome tracking) ----------
 
-def stamp_alert_plan(alert_id: int, plan: dict | None, checklist: dict | None) -> None:
-    """Package B: store the signal's plan + checklist on its alerts_log row."""
+def stamp_alert_plan(alert_id: int, plan: dict | None, checklist: dict | None,
+                     visibility: str | None = None, signal_tag: str | None = None) -> None:
+    """Package B: store the signal's plan + checklist (+ tag, visibility) on its row."""
     plan = plan or {}
     with connect() as c:
         c.execute(
             """UPDATE alerts_log SET plan_stop=?, plan_t1=?, plan_rr=?, plan_gate=?,
-                      plan_json=?, checklist_json=? WHERE id=?""",
+                      plan_json=?, checklist_json=?,
+                      visibility=COALESCE(?, visibility), signal_tag=COALESCE(?, signal_tag),
+                      plan_result=CASE WHEN ? IS NOT NULL AND ? IS NOT NULL THEN 'open' ELSE plan_result END
+                WHERE id=?""",
             (plan.get("stop"), plan.get("t1"), plan.get("rr"), plan.get("gate"),
-             json.dumps(plan), json.dumps(checklist or {}), alert_id),
+             json.dumps(plan), json.dumps(checklist or {}), visibility, signal_tag,
+             plan.get("stop"), plan.get("t1"), alert_id),
         )
 
 
@@ -982,6 +995,8 @@ def log_pushed_alert_with_calibration(
     dedup_hours: float = 4.0,
     raw_confidence: int | None = None,
     calibration_note: str | None = None,
+    visibility: str | None = None,
+    signal_tag: str | None = None,
 ) -> int | None:
     """Variant of log_pushed_alert that also persists calibration metadata.
 
@@ -991,6 +1006,7 @@ def log_pushed_alert_with_calibration(
         ticker=ticker, setup_type=setup_type, direction=direction, horizon=horizon,
         confidence=confidence, target_strike=target_strike, entry_spot=entry_spot,
         thesis=thesis, reasons=reasons, flow_count=flow_count, dedup_hours=dedup_hours,
+        visibility=visibility, signal_tag=signal_tag,
     )
     if sid is not None and (raw_confidence is not None or calibration_note):
         with connect() as c:
@@ -1046,6 +1062,8 @@ def log_pushed_alert(
     reasons: list[str] | None = None,
     flow_count: int = 0,
     dedup_hours: float = 4.0,
+    visibility: str | None = None,
+    signal_tag: str | None = None,
 ) -> int | None:
     """Insert a new fired alert. Returns id, or None if it's a duplicate of a recent firing.
 
@@ -1065,9 +1083,11 @@ def log_pushed_alert(
                WHERE ticker = ? AND setup_type = ? AND direction = ?
                AND ABS(COALESCE(target_strike, 0) - COALESCE(?, 0))
                    <= MAX(0.01, COALESCE(?, 0) * 0.001)
-               AND fired_at >= ?""",
+               AND fired_at >= ?
+               AND (? != 'shown' OR COALESCE(visibility, 'shown') = 'shown')""",
+            # 2026-12-01: a QUIET alert never blocks a SHOWN one.
             (ticker.upper(), setup_type, direction, target_strike,
-             target_strike, cutoff),
+             target_strike, cutoff, visibility or ''),
         ).fetchone()
         if existing:
             return None
@@ -1079,10 +1099,12 @@ def log_pushed_alert(
             same_idea = c.execute(
                 """SELECT id FROM alerts_log
                    WHERE ticker = ? AND setup_type != 'big_print'
-                   AND fired_at >= ?""",
+                   AND fired_at >= ?
+                   AND (? != 'shown' OR COALESCE(visibility, 'shown') = 'shown')""",
                 # A2-4: either direction. A same-ticker fire in the last 30 min
-                # blocks both repeats and opposite-direction flips.
-                (ticker.upper(), now - IDEA_DEDUP_MIN * 60),
+                # blocks both repeats and opposite-direction flips. A quiet
+                # alert never blocks a shown one.
+                (ticker.upper(), now - IDEA_DEDUP_MIN * 60, visibility or ''),
             ).fetchone()
             if same_idea:
                 return None
@@ -1091,12 +1113,13 @@ def log_pushed_alert(
                (fired_at, ticker, setup_type, direction, horizon, confidence,
                 target_strike, entry_spot, thesis, reasons_json, flow_count,
                 status, current_spot, max_favorable_spot, max_adverse_spot,
-                current_return_pct, max_return_pct, min_return_pct, last_updated)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0.0, 0.0, 0.0, ?)""",
+                current_return_pct, max_return_pct, min_return_pct, last_updated,
+                visibility, signal_tag)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 0.0, 0.0, 0.0, ?, ?, ?)""",
             (now, ticker.upper(), setup_type, direction, horizon, confidence,
              target_strike, entry_spot, thesis,
              json.dumps(reasons or []), flow_count,
-             entry_spot, entry_spot, entry_spot, now),
+             entry_spot, entry_spot, entry_spot, now, visibility, signal_tag),
         )
         return cur.lastrowid
 
@@ -1945,3 +1968,75 @@ def get_manual_tickers(date_str: str | None = None) -> list[dict]:
             (date_str,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---------- Plan outcome tracker (2026-12-01, data collection) ----------
+
+def _plan_r(direction: str, entry: float, stop: float, spot: float) -> float | None:
+    risk = abs(entry - stop)
+    if not risk or risk <= 0:
+        return None
+    move = (spot - entry) if direction == "bullish" else (entry - spot)
+    return round(move / risk, 3)
+
+
+def update_plan_outcomes(ticker: str, spot: float, now: float | None = None) -> int:
+    """For every OPEN plan on this ticker: track best/worst excursion in R and
+    record whichever comes first: T1 ('t1') or the stop ('stop'). Plans whose
+    horizon ended are finalized by finalize_expired_plans(). Returns # resolved."""
+    now = now if now is not None else time.time()
+    resolved = 0
+    with connect() as c:
+        rows = c.execute(
+            """SELECT id, direction, entry_spot, plan_stop, plan_t1, plan_rr, plan_r_max, plan_r_min,
+                      fired_at, horizon
+                 FROM alerts_log WHERE ticker=? AND plan_result='open'""",
+            (ticker.upper(),)).fetchall()
+        for r in rows:
+            if now > horizon_window_end(r["fired_at"], r["horizon"] or "0dte"):
+                continue   # finalize_expired_plans closes it at the horizon price
+            rr = _plan_r(r["direction"], r["entry_spot"], r["plan_stop"], spot)
+            if rr is None:
+                continue
+            rmax = max(rr, r["plan_r_max"] if r["plan_r_max"] is not None else rr)
+            rmin = min(rr, r["plan_r_min"] if r["plan_r_min"] is not None else rr)
+            result = None
+            bull = r["direction"] == "bullish"
+            if r["plan_t1"] is not None and ((bull and spot >= r["plan_t1"]) or (not bull and spot <= r["plan_t1"])):
+                result = "t1"
+            elif (bull and spot <= r["plan_stop"]) or (not bull and spot >= r["plan_stop"]):
+                result = "stop"
+            if result:
+                c.execute("""UPDATE alerts_log SET plan_result=?, plan_result_at=?, plan_r_close=?,
+                                    plan_r_max=?, plan_r_min=? WHERE id=?""",
+                          (result, now, rr, rmax, rmin, r["id"]))
+                resolved += 1
+            else:
+                c.execute("UPDATE alerts_log SET plan_r_max=?, plan_r_min=? WHERE id=?",
+                          (rmax, rmin, r["id"]))
+    return resolved
+
+
+def finalize_expired_plans(now: float | None = None) -> int:
+    """Close OPEN plans whose horizon ended, at the last snapshot spot before the
+    horizon end ('close', R at that price)."""
+    now = now if now is not None else time.time()
+    n = 0
+    with connect() as c:
+        rows = c.execute(
+            """SELECT id, ticker, direction, entry_spot, plan_stop, plan_r_max, plan_r_min,
+                      fired_at, horizon FROM alerts_log WHERE plan_result='open'""").fetchall()
+    for r in rows:
+        end = horizon_window_end(r["fired_at"], r["horizon"] or "0dte")
+        if now <= end:
+            continue
+        snap = snapshot_at_or_before(r["ticker"], end)
+        if snap is None or not snap.spot_price:
+            continue
+        rr = _plan_r(r["direction"], r["entry_spot"], r["plan_stop"], snap.spot_price)
+        with connect() as c:
+            c.execute("""UPDATE alerts_log SET plan_result='close', plan_result_at=?, plan_r_close=?,
+                                plan_r_max=COALESCE(plan_r_max, ?), plan_r_min=COALESCE(plan_r_min, ?)
+                          WHERE id=?""", (end, rr, rr, rr, r["id"]))
+        n += 1
+    return n

@@ -16,6 +16,7 @@ from datetime import datetime
 import zoneinfo
 
 from lib.bullflow import Bullflow
+from lib import moc as _moc   # SPX MOC calculator: SPX-first polling 15:30-16:00 ET (2026-12-01)
 from lib.config import ALL_TICKERS, NETGEX_INTERVAL_SEC, current_watchlist
 from lib.snapshots import (
     save_snapshot, init_db, log_pushed_alert, log_pushed_alert_with_calibration, update_pending_alerts,
@@ -40,7 +41,7 @@ from lib.trade_picker import pick_contract
 # has 0.60 MFE/MAE ratio across 221 fires — net-negative expectancy noise.
 # The 70-79 bucket measures fine (1.35) but is mostly setup_type='failed_break'
 # which only fires at lower conf anyway; loss is small.
-FIRE_CONFIDENCE_THRESHOLD = 85
+FIRE_CONFIDENCE_THRESHOLD = 70   # 2026-12-01: every PA-triggered setup is LOGGED (quiet data); only high-confidence is SHOWN
 
 # Auto-paper threshold — every CONFIRMED fire at/above this auto-papers 1 contract.
 # 95 → 85 (2026-06-23, per Shan: "take more trades"). Now == FIRE_CONFIDENCE_THRESHOLD,
@@ -315,6 +316,11 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
         if (getattr(s, "plan", None) or {}).get("gate") != "fire":
             shadow_tags.append("rr_below_3")
             blocking_tags.append("rr_below_3")
+        # 2026-12-01: only SHOWN (high-confidence) signals take a real paper
+        # position; quiet ones are measured with a shadow.
+        if getattr(s, "visibility", "shown") != "shown":
+            shadow_tags.append("quiet")
+            blocking_tags.append("quiet")
         # Proven day-robust loser → block the REAL entry, still open a shadow so
         # we keep measuring it (2026-06-24). Tag goes on both so the shadow
         # counterfactual stays attributable.
@@ -833,13 +839,6 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
         if macro_blocked:
             held += 1
             continue
-        _tb = _fire_time_block(s.horizon)
-        if _tb:
-            log.info("    [time gate] %s %s %s — %s, not fired", ticker,
-                     s.setup_type, s.direction, _tb)
-            held += 1
-            continue
-
         # PRE-TRADE CONFIRMATION GATE — the watch phase is no longer observe-only.
         # A setup that crosses the fire threshold does NOT fire until price action
         # has confirmed the thesis: spot must have moved >=CONFIRM_FAVORABLE_PCT in
@@ -878,13 +877,23 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             s.plan = {}
         if s.plan.get("t1") is not None:
             s.target_strike = s.plan["t1"]
-        _tracked = s.plan.get("gate") != "fire"
+        # 2026-12-01: tag SCALP/BIG x LONG/SHORT (sets the horizon: BIG moves get
+        # a weekly contract) and decide visibility. Only high-confidence
+        # signals (3/3 checklist + >= 3:1) are SHOWN; everything else is logged
+        # QUIETLY for data. Time-gated windows also collect quietly.
+        from lib.signal_plan import signal_tag as _stag, visibility as _vis
+        s.signal_tag, s.horizon = _stag(s.direction, s.plan, chart_read)
+        s.visibility = _vis(getattr(s, "checklist", {}), s.plan)
+        _tb = _fire_time_block(s.horizon)
+        if _tb:
+            s.visibility = "quiet"
+            s.reasons = [f"Quiet: {_tb}"] + list(s.reasons or [])
+        _tracked = s.visibility != "shown"
         try:
             s.reasons = [plan_line(s.plan)] + list(s.reasons or [])
         except Exception:
             pass
-        if _tracked:
-            s.thesis = "[TRACK <3:1] " + (s.thesis or "")
+        s.thesis = f"[{s.signal_tag}] " + (s.thesis or "")
 
         sid = log_pushed_alert_with_calibration(
             ticker=s.ticker,
@@ -900,12 +909,14 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             dedup_hours=4.0,
             raw_confidence=s.raw_confidence,
             calibration_note=s.calibration_note,
+            visibility=s.visibility, signal_tag=s.signal_tag,
         )
         if sid is not None:
             new_logged += 1
             try:
                 from lib.snapshots import stamp_alert_plan
-                stamp_alert_plan(int(sid), s.plan, getattr(s, "checklist", None))
+                stamp_alert_plan(int(sid), s.plan, getattr(s, "checklist", None),
+                                 visibility=s.visibility, signal_tag=s.signal_tag)
             except Exception as _e:
                 log.warning("    plan stamp failed for #%s: %s", sid, _e)
             # Link the candidate row that's been "watching" this setup to its
@@ -997,7 +1008,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             try:
                 from lib.notifier import notify_setup_fire
                 if _tracked:
-                    raise RuntimeError("tracked (<3:1) - not pushed")
+                    raise RuntimeError("quiet signal - collected, not pushed")
                 notify_setup_fire(
                     ticker=s.ticker, setup_type=s.setup_type,
                     direction=s.direction, confidence=s.confidence,
@@ -1133,10 +1144,9 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                             pass
                         continue
                     # A5: displacement fires obey the same time + macro gates.
-                    _tb = _fire_time_block("0dte")
-                    if _tb or macro_blocked:
-                        log.info("    disp %s %s %s — %s, not fired", ticker,
-                                 setup_type, ev.direction, _tb or "macro window")
+                    if macro_blocked:
+                        log.info("    disp %s %s %s — macro window, not fired", ticker,
+                                 setup_type, ev.direction)
                         continue
                     thesis = (f"Return to 50% of {ev.timeframe} displacement "
                               f"(${ev.zone_bottom:.2f}-${ev.zone_top:.2f}, "
@@ -1144,25 +1154,33 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     # B2/B6: plan from the LIVE spot (not the 50% level).
                     from lib.signal_plan import build_plan as _bp, plan_line as _pl
                     _disp_plan = _bp(ev.direction, ev.spot, analysis, chart_read)
-                    _disp_tracked = _disp_plan.get("gate") != "fire"
-                    if _disp_tracked:
-                        thesis = "[TRACK <3:1] " + thesis
+                    from lib.signal_plan import signal_tag as _stag2, visibility as _vis2
+                    _disp_tag, _disp_hz = _stag2(ev.direction, _disp_plan, chart_read)
+                    _disp_vis = _vis2(_disp_ck, _disp_plan)
+                    _tb = _fire_time_block(_disp_hz)
                     _disp_reasons = [_pl(_disp_plan), disp_note] + list(ev.rationale or [])
+                    if _tb:
+                        _disp_vis = "quiet"
+                        _disp_reasons.insert(1, f"Quiet: {_tb}")
+                    _disp_tracked = _disp_vis != "shown"
+                    thesis = f"[{_disp_tag}] " + thesis
                     _disp_t1 = _disp_plan.get("t1") or ev.target_1
                     sid = log_pushed_alert_with_calibration(
                         ticker=ticker, setup_type=setup_type,
-                        direction=ev.direction, horizon="0dte",
+                        direction=ev.direction, horizon=_disp_hz,
                         confidence=disp_conf,
                         target_strike=_disp_t1,
                         entry_spot=ev.spot,
                         thesis=thesis,
                         reasons=_disp_reasons, flow_count=0, dedup_hours=2.0,
                         raw_confidence=disp_raw, calibration_note=disp_note,
+                        visibility=_disp_vis, signal_tag=_disp_tag,
                     )
                     if sid is not None:
                         try:
                             from lib.snapshots import stamp_alert_plan
-                            stamp_alert_plan(int(sid), _disp_plan, _disp_ck)
+                            stamp_alert_plan(int(sid), _disp_plan, _disp_ck,
+                                             visibility=_disp_vis, signal_tag=_disp_tag)
                         except Exception as _e:
                             log.debug("    disp plan stamp failed: %s", _e)
                         new_logged += 1
@@ -1198,7 +1216,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                                     ticker=ticker, setup_type=setup_type,
                                     direction=ev.direction, confidence=disp_conf,
                                     target_strike=_disp_t1, entry_spot=ev.spot,
-                                    thesis=thesis, reasons=_disp_reasons, horizon="0dte",
+                                    thesis=thesis, reasons=_disp_reasons, horizon=_disp_hz,
                                     alert_id=sid,
                                 )
                         except Exception:
@@ -1216,8 +1234,9 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                                 ticker=ticker,
                                 setup_type=setup_type,
                                 direction=ev.direction,
-                                horizon="0dte",
-                                confidence=disp_conf,   # CALIBRATED — auto-paper
+                                horizon=_disp_hz,
+                                visibility=_disp_vis,
+                                confidence=disp_conf,   # checklist score (B4) — auto-paper
                                                         # gates on the same number
                                                         # that gated the fire
                                 target_strike=_disp_t1,
@@ -1279,6 +1298,11 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
     # Update P&L for all pending alerts on this ticker with latest spot
     try:
         updated = update_pending_alerts(ticker, snap.spot_price)
+        try:   # 2026-12-01: plan outcome tracking (T1 vs stop first, R multiples)
+            from lib.snapshots import update_plan_outcomes
+            update_plan_outcomes(ticker, snap.spot_price)
+        except Exception as _e:
+            log.debug("    plan outcome update failed for %s: %s", ticker, _e)
     except Exception as e:
         log.warning("    P&L update failed for %s: %s", ticker, e)
         updated = 0
@@ -1330,6 +1354,8 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
             # are stored, so a terminal state cannot transition again).
             if t["new_state"] not in ("hit_target", "invalidated", "stopped_out"):
                 continue
+            if (t["alert"].get("visibility") or "shown") != "shown":
+                continue   # quiet signals never ping
             try:
                 notify_lifecycle_transition(
                     alert=t["alert"], prev_state=t["prev_state"],
@@ -1349,6 +1375,7 @@ def run_one_cycle(client: Bullflow, tickers: list[str]) -> int:
     total_logged = 0
     total_updated = 0
     for ticker in tickers:
+        _moc.maybe_poll(client)   # SPX goes first, every 15 s, 15:30-16:00 ET only; never raises
         t0 = time.time()
         try:
             snap = client.netgex(ticker)
@@ -1363,11 +1390,19 @@ def run_one_cycle(client: Bullflow, tickers: list[str]) -> int:
         except Exception as e:
             log.warning("  %s failed: %s", ticker, e)
         elapsed = time.time() - t0
-        sleep_for = max(0.0, NETGEX_INTERVAL_SEC - elapsed)
+        # In the MOC window the universe slows (3 s -> 4 s) so the SPX polls fit the Bullflow limit.
+        sleep_for = max(0.0, _moc.universe_interval(NETGEX_INTERVAL_SEC) - elapsed)
         time.sleep(sleep_for)
     if total_logged or total_updated:
         log.info("  cycle summary: %d new alerts logged, %d pending updated",
                  total_logged, total_updated)
+    try:
+        from lib.snapshots import finalize_expired_plans
+        _fin = finalize_expired_plans()
+        if _fin:
+            log.info("  plans finalized at horizon: %d", _fin)
+    except Exception as e:
+        log.debug("plan finalize failed: %s", e)
     # Refresh journal entries (live forward-tracking of MEGA/grenade alerts)
     try:
         update_pending_journal_entries(client)
@@ -1415,6 +1450,8 @@ def run_one_cycle(client: Bullflow, tickers: list[str]) -> int:
         from lib.vanna_confluence import refresh_vanna, get_vanna_posture
         refreshed = 0
         for tk in tickers:
+            if _moc.in_window():
+                break   # 15:30-16:00 ET: SPX has priority, vanna waits for the next cycle
             # Skip if cache is fresh (no API call needed)
             cached = get_vanna_posture(tk, max_age_sec=VANNA_TTL_SEC)
             if cached:
@@ -1517,6 +1554,7 @@ def main(market_hours_only: bool = True):
     last_swing_grade_date = None   # nightly swing-outcome grading, once/day
     while _running:
         cycle += 1
+        _moc.maybe_poll(client)   # records the SPX close once (16:00:45-16:15 ET) even when the cycle is idle
         # 8x5 polling per Shan 2026-06-04: when outside RTH, suspend the cycle
         # entirely. Saves Bullflow API budget for the 32.5 market hours/week we
         # actually care about. Lightweight check every 5 min until market opens.
@@ -1550,6 +1588,11 @@ def main(market_hours_only: bool = True):
                     post_scorecard()
                 except Exception as e:
                     log.warning("EOD scorecard failed: %s", e)
+            try:
+                from lib.snapshots import finalize_expired_plans
+                finalize_expired_plans()
+            except Exception as e:
+                log.debug("plan finalize (off-hours) failed: %s", e)
             time.sleep(5 * 60)
             continue
         # Re-read watchlist at the start of every cycle — picks up BASE_WATCHLIST

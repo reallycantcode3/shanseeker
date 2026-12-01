@@ -100,6 +100,13 @@
     <p class="muted" style="padding:30px 0; text-align:center;">No alerts logged yet. They'll fire automatically when high-confidence setups (≥ 70) trigger.</p>
   {% else %}
   <div class="alerts-table-wrap">
+    <div style="margin:0 0 8px 0; font-size:12px;">
+      View:
+      <a href="?days={{ days }}&view=shown" style="{{ 'font-weight:700; color:var(--accent);' if view=='shown' else '' }}">Shown (high-confidence)</a> ·
+      <a href="?days={{ days }}&view=quiet" style="{{ 'font-weight:700; color:var(--accent);' if view=='quiet' else '' }}">Quiet data ({{ n_quiet }})</a> ·
+      <a href="?days={{ days }}&view=all" style="{{ 'font-weight:700; color:var(--accent);' if view=='all' else '' }}">All</a>
+      · <a href="{{ url_for('performance_page') }}">Performance →</a>
+    </div>
     <table class="alerts-table">
       <thead>
         <tr>
@@ -128,6 +135,8 @@
         <td><a href="{{ url_for('ticker_detail', ticker=r.ticker) }}" style="color:var(--accent); text-decoration:none; font-weight:600;">{{ r.ticker }}</a></td>
         <td>
           <span class="setup-pill {{ r.direction }}" style="font-size:10.5px;">{{ r.setup_type|replace('_', ' ') }}</span>
+          {% if r.signal_tag %}<span class="ad-badge {{ 'ad-fire' if 'LONG' in r.signal_tag else 'ad-short' }}" style="font-size:9.5px;">{{ r.signal_tag }}</span>{% endif %}
+          {% if r.visibility == 'quiet' %}<span class="ad-badge ad-old" style="font-size:9.5px;">quiet</span>{% endif %}
           {% set mk = mimir_markers.get(r.id) if mimir_markers else None %}
           {% if mk %}
             {% if mk.state == 'in' %}
@@ -233,6 +242,9 @@
             </div>
             <div>
               <div class="ad-h">Outcome</div>
+              {% if r.plan_result %}plan: <b class="{{ 'bull' if r.plan_result == 't1' else ('bear' if r.plan_result == 'stop' else '') }}">{{ {'t1':'T1 HIT','stop':'STOPPED','open':'OPEN','close':'CLOSED AT HORIZON'}.get(r.plan_result, r.plan_result) }}</b>
+                {% if r.plan_r_close is not none %} {{ "%+.2f"|format(r.plan_r_close) }}R{% endif %}
+                {% if r.plan_r_max is not none %}<span class="muted"> · best {{ "%+.2f"|format(r.plan_r_max) }}R · worst {{ "%+.2f"|format(r.plan_r_min or 0) }}R</span>{% endif %}<br>{% endif %}
               {% if r.opt_peak_pct is not none %}option peak <b class="{{ 'bull' if r.opt_peak_pct >= 20 else '' }}">{{ "%+.0f"|format(r.opt_peak_pct) }}%</b>{% if r.opt_now_pct is not none %} · now {{ "%+.0f"|format(r.opt_now_pct) }}%{% endif %}<br>{% endif %}
               {% if r.fin_session_pct is not none %}session: best {{ "%+.2f"|format(r.mfe_session_pct or 0) }}% · worst {{ "%+.2f"|format(r.mae_session_pct or 0) }}% · close {{ "%+.2f"|format(r.fin_session_pct) }}%
               {% else %}<span class="muted">session outcome pending</span>{% endif %}
@@ -255,6 +267,7 @@
   .ad-h { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted, #8a92a4); font-weight: 700; margin-bottom: 2px; }
   .ad-badge { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 10px; font-weight: 700; letter-spacing: 0.3px; }
   .ad-fire { background: rgba(120,230,140,0.15); color: #78e68c; border: 1px solid rgba(120,230,140,0.35); }
+  .ad-short { background: rgba(255,100,100,0.12); color: #ff8a8a; border: 1px solid rgba(255,100,100,0.35); }
   .ad-track { background: rgba(224,165,43,0.12); color: #e0a52b; border: 1px solid rgba(224,165,43,0.35); }
   .ad-old { background: rgba(136,135,128,0.12); color: #888780; border: 1px solid rgba(136,135,128,0.3); }
   .ad-thesis { margin-top: 4px; }

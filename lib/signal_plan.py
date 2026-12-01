@@ -45,34 +45,37 @@ MIN_RISK_BPS = 10          # stop at least 0.10% from entry (noise floor)
 FLOW_MIN_SCORE = 1.5
 
 
-def significant_nodes(analysis) -> list[tuple[float, float]]:
-    """(strike, net_gex) for nodes >= NODE_MIN_FRACTION of the book's largest |net|
-    within NODE_WINDOW_PCT of spot. Book-relative, absolute-value ranked."""
-    aggs = getattr(analysis, "aggregates", None) or []
-    spot = getattr(analysis, "spot_price", 0) or 0
-    if not aggs or spot <= 0:
-        return []
-    near = [a for a in aggs if abs(a.strike - spot) / spot * 100 <= NODE_WINDOW_PCT]
-    if not near:
-        return []
-    biggest = max(abs(a.net_gex) for a in near) or 0
-    if biggest <= 0:
-        return []
-    return [(a.strike, a.net_gex) for a in near if abs(a.net_gex) >= NODE_MIN_FRACTION * biggest]
+def significant_nodes(analysis):
+    from .key_levels import significant_nodes as _sn
+    return _sn(analysis)
 
 
-def _all_levels(analysis, chart_read) -> list[tuple[float, str, bool]]:
-    """(price, label, premium?) from key levels + significant GEX nodes."""
-    out: list[tuple[float, str, bool]] = []
+def _all_levels(analysis, chart_read) -> list[tuple]:
+    """(price, label, meaningful?, strong?) from Levels v2 (session + chart + GEX
+    map, clustered). Meaningful = premium or confluence; strong = strength >= 3
+    or a King / Ceiling / Floor (levels price must clear before any target beyond)."""
+    out: list[tuple] = []
     try:
         from .key_levels import build_key_levels
-        for l in build_key_levels(analysis, chart_read, max_levels=30):
-            out.append((float(l.price), l.name, l.tier == "premium"))
+        for l in build_key_levels(analysis, chart_read, max_levels=40):
+            label = l.sources if (l.sources and "+" in l.sources) else l.name
+            strong = l.strength >= 3 or l.name in ("King", "Ceiling", "Floor")
+            out.append((float(l.price), label, l.tier == "premium" or l.strength >= 2, strong))
     except Exception:
         pass
-    for strike, net in significant_nodes(analysis):
-        out.append((float(strike), f"{'+' if net >= 0 else '-'}GEX node ${strike:g}", True))
     return out
+
+
+def _blocker(levels, entry: float, t1_lvl, direction: str):
+    """A strong level between entry and T1 caps the trade: it becomes the T1."""
+    if t1_lvl is None:
+        return None
+    lo_b = entry * (1 + SIDE_TOL_BPS / 10000) if direction == "bullish" else t1_lvl[0]
+    hi_b = t1_lvl[0] if direction == "bullish" else entry * (1 - SIDE_TOL_BPS / 10000)
+    inside = [l for l in levels if l[3] and lo_b < l[0] < hi_b]
+    if not inside:
+        return t1_lvl
+    return min(inside, key=lambda l: l[0]) if direction == "bullish" else max(inside, key=lambda l: l[0])
 
 
 def build_plan(direction: str, entry: float, analysis, chart_read) -> dict:
@@ -96,7 +99,9 @@ def build_plan(direction: str, entry: float, analysis, chart_read) -> dict:
             stop *= (1 - NEG_GAMMA_PAD_PCT / 100)
         stop = min(stop, entry * (1 - MIN_RISK_BPS / 10000))
         ahead = [l for l in levels if bps(l[0]) >= T1_MIN_BPS]
-        t1_lvl = min(ahead, key=lambda l: l[0]) if ahead else None
+        good = [l for l in ahead if l[2]]
+        t1_lvl = min(good or ahead, key=lambda l: l[0]) if ahead else None
+        t1_lvl = _blocker(levels, entry, t1_lvl, "bullish")
     else:
         resist = [l for l in levels if l[0] >= entry * (1 - tol)]
         deflection = min(resist, key=lambda l: l[0]) if resist else None
@@ -109,7 +114,9 @@ def build_plan(direction: str, entry: float, analysis, chart_read) -> dict:
             stop *= (1 + NEG_GAMMA_PAD_PCT / 100)
         stop = max(stop, entry * (1 + MIN_RISK_BPS / 10000))
         ahead = [l for l in levels if bps(l[0]) <= -T1_MIN_BPS]
-        t1_lvl = max(ahead, key=lambda l: l[0]) if ahead else None
+        good = [l for l in ahead if l[2]]
+        t1_lvl = max(good or ahead, key=lambda l: l[0]) if ahead else None
+        t1_lvl = _blocker(levels, entry, t1_lvl, "bearish")
 
     t1 = t1_lvl[0] if t1_lvl else None
     risk = abs(entry - stop)
@@ -141,7 +148,7 @@ def checklist(setup_type: str, direction: str, entry: float, analysis, chart_rea
     location_ok = False
     location_note = ""
     if entry > 0:
-        for price, label, premium in _all_levels(analysis, chart_read):
+        for price, label, premium, _strong in _all_levels(analysis, chart_read):
             d = (price - entry) / entry * 10000
             side_ok = (d <= LOCATION_BPS) if direction == "bullish" else (d >= -LOCATION_BPS)
             if premium and side_ok and abs(d) <= LOCATION_BPS:
@@ -182,3 +189,30 @@ def plan_line(p: dict) -> str:
     t1 = f"${p['t1']:.2f} ({p.get('t1_label')})" if p.get("t1") is not None else "none"
     return (f"Plan: entry ${p['entry']:.2f} | stop ${p['stop']:.2f} ({p.get('stop_label')}) | "
             f"T1 {t1} | R:R {rr} | {'FIRE' if p.get('gate') == 'fire' else 'TRACK (<3:1)'}")
+
+
+# ---------- Tags + visibility (2026-12-01, Shan: "scalp/big long/short", "be more selective") ----------
+BIG_ATR_FRACTION = 0.5     # target >= half the ticker's daily ATR away = BIG move
+DEFAULT_ATR_PCT = 1.2
+SHOW_MIN_VOTES = 3         # shown = every evidence family agrees ...
+SHOW_MIN_RR = 3.0          # ... and the plan is >= 3:1. Everything else is collected quietly.
+
+
+def signal_tag(direction: str, plan: dict, chart_read) -> tuple[str, str]:
+    """Return (tag, horizon). SCALP = target inside half a daily ATR -> 0DTE;
+    BIG = target at least half a daily ATR away -> weekly (needs time)."""
+    side = "LONG" if direction == "bullish" else "SHORT"
+    entry, t1 = (plan or {}).get("entry"), (plan or {}).get("t1")
+    atr = getattr(chart_read, "atr_pct", None) or DEFAULT_ATR_PCT
+    atr = min(max(atr, 0.6), 4.0)   # clamp: split/gap artifacts can read 9%+
+    if not entry or t1 is None:
+        return f"SCALP {side}", "0dte"
+    move = abs(t1 - entry) / entry * 100
+    big = move >= BIG_ATR_FRACTION * atr
+    return (f"BIG {side}" if big else f"SCALP {side}"), ("weekly" if big else "0dte")
+
+
+def visibility(checklist_d: dict, plan: dict) -> str:
+    votes = (checklist_d or {}).get("votes", 0)
+    rr = (plan or {}).get("rr")
+    return "shown" if (votes >= SHOW_MIN_VOTES and rr is not None and rr >= SHOW_MIN_RR) else "quiet"
