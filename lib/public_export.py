@@ -79,6 +79,13 @@ def _signal(r: dict) -> dict:
     }
 
 
+def _safe(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
 def build_payload(days: int = 14) -> dict:
     from .snapshots import connect
     now = time.time()
@@ -124,7 +131,102 @@ def build_payload(days: int = 14) -> dict:
         "performance": {"all": summ(signals), "by_tag": {k: summ(v) for k, v in by_tag.items()},
                         "quiet_collected": n_quiet, "window_days": days},
         "levels": levels,
+        "premarket": _safe(premarket_export),
+        "swing": _safe(swing_export),
+        "moc": _safe(moc_export),
         "rules": {"show": "PA trigger + regime + location + flow (3/3), clean close beyond ADR in the trade "
                           "direction, plan R:R >= 3:1",
                   "adr": "ADR = 14-day average daily range; lines at today's open +/- ADR/2"},
     }
+
+
+# ---------- Scanners + MOC for the public site (2026-12-01) ----------
+import re as _re
+
+_MONEY = _re.compile(r"\s*\(?\$?[-+]?[\d,]*\.?\d+\s*[MBK]\b(?:\s*(?:net\s*)?GEX)?\)?", _re.I)
+
+
+def _clean(s: str) -> str:
+    """Strip dollar / GEX size amounts from reason text (no raw vendor numbers on the site)."""
+    return " ".join(_MONEY.sub("", str(s)).split())
+
+
+def premarket_export() -> dict | None:
+    """Opportunity scanner (the /premarket page): today's universe, hot adds, ranked candidates with
+    the untapped-King read. Counts and distances only, no premium or GEX sizes."""
+    from .snapshots import connect
+    with connect() as c:
+        r = c.execute("SELECT date_str, generated_at, scan_report_json, universe_size FROM daily_watchlist "
+                      "ORDER BY date_str DESC LIMIT 1").fetchone()
+    if not r or not r["scan_report_json"]:
+        return None
+    d = json.loads(r["scan_report_json"])
+    cands = sorted(d.get("candidates") or [], key=lambda x: -(x.get("pm_score") or 0))[:30]
+    rows = []
+    for x in cands:
+        rows.append({
+            "ticker": x.get("ticker"), "score": x.get("pm_score"), "spot": x.get("spot_price"),
+            "gap_pct": x.get("gap_pct"), "pm_vol_ratio": x.get("pm_volume_ratio"),
+            "mega": x.get("overnight_mega"), "grenade": x.get("overnight_grenade"),
+            "king": x.get("king_strike"), "king_dist_pct": x.get("king_distance_pct"),
+            "king_untapped": x.get("king_unacquired"), "king_side": x.get("king_direction"),
+            "regime": x.get("regime"),
+            "reasons": [_clean(s) for s in (x.get("reasons") or [])][:5],
+        })
+    return {"date": r["date_str"],
+            "generated_et": datetime.fromtimestamp(r["generated_at"], ET).strftime("%Y-%m-%d %H:%M ET"),
+            "universe": r["universe_size"], "base": d.get("base_tickers") or [],
+            "hot_adds": d.get("hot_adds") or [], "candidates": rows}
+
+
+def swing_export() -> dict | None:
+    """Swing scanner picks + the graded track record of past swing calls."""
+    from .snapshots import connect
+    with connect() as c:
+        r = c.execute("SELECT date_str, generated_at, picks_json, universe_size FROM swing_watchlist "
+                      "ORDER BY date_str DESC LIMIT 1").fetchone()
+        rec = c.execute("SELECT setup, direction, outcome, COUNT(*) n FROM swing_outcomes "
+                        "GROUP BY setup, direction, outcome").fetchall()
+    if not r:
+        return None
+    picks = []
+    for x in json.loads(r["picks_json"] or "[]"):
+        if x.get("suppressed"):
+            continue
+        t = x.get("trade") or {}
+        picks.append({
+            "ticker": x.get("ticker"), "sector": x.get("sector"), "setup": x.get("setup"),
+            "direction": x.get("direction"), "confidence": x.get("confidence"), "score": x.get("score"),
+            "close": x.get("close"), "entry_low": x.get("entry_low"), "entry_high": x.get("entry_high"),
+            "t1": x.get("target_1"), "t2": x.get("target_2"), "stop": x.get("stop"), "rr": x.get("rr"),
+            "dte": x.get("ideal_dte"), "earnings": bool(x.get("earnings_in_window")),
+            "action": t.get("action"), "strike": t.get("strike"), "hold": t.get("hold_horizon"),
+            "reasons": [_clean(s) for s in (x.get("reasons") or [])][:5],
+        })
+    record: dict = {}
+    for row in rec:
+        k = f"{row['setup']} {row['direction']}"
+        record.setdefault(k, {})[row["outcome"]] = row["n"]
+    return {"date": r["date_str"],
+            "generated_et": datetime.fromtimestamp(r["generated_at"], ET).strftime("%Y-%m-%d %H:%M ET"),
+            "universe": r["universe_size"], "picks": picks, "record": record}
+
+
+def moc_export() -> dict | None:
+    """SPX market-on-close read: day move, close marks, tested stats and reads, published imbalance.
+    No option quotes and no GEX sizes."""
+    try:
+        from . import moc
+        s = moc.state()
+    except Exception:
+        return None
+    keep = ("day", "now_et", "phase", "last_tick_et", "age_sec", "spx", "prior_close", "day_move_bps",
+            "day_move_bps_1530", "marks", "calendar", "bucket", "typical_last10_pts", "reads", "imbalance",
+            "stats_asof", "stats_sample", "stats_split", "history")
+    out = {k: s.get(k) for k in keep if k in s}
+    if isinstance(s.get("letf"), dict):
+        out["letf"] = {"total_usd": s["letf"].get("total_usd"), "per_1pct_usd": s["letf"].get("per_1pct_usd"),
+                       "asof": s["letf"].get("asof")}
+    if isinstance(out.get("imbalance"), dict):
+        out["imbalance"] = {k: v for k, v in out["imbalance"].items() if k != "raw"}
+    return out
