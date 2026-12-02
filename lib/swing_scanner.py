@@ -74,6 +74,7 @@ SCORE_MAX = W_TREND + W_SETUP + W_MULTIDAY_FLOW + W_REL_STRENGTH + W_IV_CHEAPNES
 
 # Phase 1 → Phase 2 cutoff
 PHASE2_CANDIDATES = 30
+PHASE2_SPACING_S = 2.0   # 2026-12-01: was 5.5 (trial-key limit)
 FINAL_PICKS = 15
 
 # Multi-day flow window — 5 trading days (~7 calendar days)
@@ -592,8 +593,11 @@ def _phase2_scan(client: Bullflow, cache: DailyChartCache,
     total = len(top)
     for i, sig in enumerate(top):
         sig.phase2_scanned = True
+        _used_api = True
         try:
-            raw = client.netgex(sig.ticker)
+            # 2026-12-01: reuse the collector's fresh snapshot when there is one
+            from .snapshots import netgex_for_scan
+            raw, _used_api = netgex_for_scan(client, sig.ticker)
             swing_snap = filter_to_swing(raw, min_dte=min_dte, max_dte=max_dte)
             if not swing_snap or not swing_snap.strikes:
                 sig.error = (sig.error or "") + " | no GEX strikes in swing window"
@@ -664,9 +668,11 @@ def _phase2_scan(client: Bullflow, cache: DailyChartCache,
                 progress_cb("phase2", i + 1, total, sig.ticker)
             except Exception:
                 pass
-        # Bullflow rate limit
-        if i < total - 1:
-            time.sleep(5.5)
+        # 2026-12-01: paid Bullflow key = 60/min per endpoint (shared with the
+        # collector + VPS). 2 s spacing, and no wait when the snapshot came
+        # from the database. (Was 5.5 s: the old trial key's 1-per-5 s limit.)
+        if i < total - 1 and _used_api:
+            time.sleep(PHASE2_SPACING_S)
     candidates.sort(key=lambda s: -s.swing_score)
     return candidates
 

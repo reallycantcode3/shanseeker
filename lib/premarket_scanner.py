@@ -46,6 +46,8 @@ W_GEX_PROXIMITY = 10
 
 # Phase 1 → Phase 2 cutoff
 PHASE2_CANDIDATES = 30
+PHASE1_WORKERS = 4      # 2026-12-01: parallel chart fetches
+PHASE2_SPACING_S = 2.0   # 2026-12-01: was 5.5 (trial-key limit)
 
 # Final-pick policy (changed 2026-05-18):
 #   The premarket scanner used to pick a fresh top-15 every day, churning the
@@ -322,9 +324,15 @@ def _phase1_scan(universe: list[str], since_unix: float,
     `progress_cb(phase, done, total, current_ticker)` is called after each ticker
     so the UI can render a live progress bar.
     """
-    results: list[TickerSignals] = []
+    # 2026-12-01: 4 tickers at a time (was one by one, ~1.4 s each). Each worker
+    # scores one ticker exactly as before; order is restored afterwards.
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
     total = len(universe)
-    for i, ticker in enumerate(universe):
+    done = [0]
+    lock = threading.Lock()
+
+    def _one(ticker: str) -> TickerSignals:
         sig = TickerSignals(ticker=ticker.upper())
         try:
             chart = _collect_chart_signals(ticker)
@@ -352,12 +360,18 @@ def _phase1_scan(universe: list[str], since_unix: float,
             sig.pm_score = sig.score_gap + sig.score_pm_vol + sig.score_flow
         except Exception as e:
             sig.error = str(e)
-        results.append(sig)
+        with lock:
+            done[0] += 1
+            n = done[0]
         if progress_cb:
             try:
-                progress_cb("phase1", i + 1, total, ticker)
+                progress_cb("phase1", n, total, ticker)
             except Exception:
                 pass
+        return sig
+
+    with ThreadPoolExecutor(max_workers=PHASE1_WORKERS) as ex:
+        results: list[TickerSignals] = list(ex.map(_one, universe))
     return results
 
 
@@ -371,8 +385,11 @@ def _phase2_scan(client: Bullflow, candidates: list[TickerSignals], top_n: int,
     total = len(top)
     for i, sig in enumerate(top):
         sig.phase2_scanned = True
+        _used_api = True
         try:
-            raw_snap = client.netgex(sig.ticker)
+            # 2026-12-01: reuse the collector's fresh snapshot when there is one
+            from .snapshots import netgex_for_scan
+            raw_snap, _used_api = netgex_for_scan(client, sig.ticker)
             # Premarket only cares about 0-1 DTE positioning — filter out the
             # noise from weeks/months of expirations. Adaptive fallback handles
             # weekly-only-options tickers (PLTR, HOOD, MSTR).
@@ -449,9 +466,11 @@ def _phase2_scan(client: Bullflow, candidates: list[TickerSignals], top_n: int,
                 progress_cb("phase2", i + 1, total, sig.ticker)
             except Exception:
                 pass
-        # Bullflow rate limit (don't sleep after the last ticker)
-        if i < total - 1:
-            time.sleep(5.5)
+        # 2026-12-01: paid Bullflow key = 60/min per endpoint (shared with the
+        # collector + VPS). 2 s spacing, and no wait when the snapshot came
+        # from the database. (Was 5.5 s: the old trial key's 1-per-5 s limit.)
+        if i < total - 1 and _used_api:
+            time.sleep(PHASE2_SPACING_S)
     # Sort by final score
     candidates.sort(key=lambda s: -s.pm_score)
     return candidates

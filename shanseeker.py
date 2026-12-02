@@ -1506,6 +1506,46 @@ def _position_mgmt_loop():
         time.sleep(MGMT_INTERVAL_SEC)
 
 
+_AUTO_SCAN_DONE: dict[str, str] = {}
+
+
+def _auto_scans() -> None:
+    """Run the Opportunity Scanner (08:45-09:25 ET) and Swing Scanner (16:15-20:00
+    ET) once per weekday when today's scan is not saved yet. Never raises."""
+    from datetime import datetime as _dt
+    now = _dt.now(ET)
+    if now.weekday() >= 5:
+        return
+    today = now.strftime("%Y-%m-%d")
+    hm = now.hour * 100 + now.minute
+    jobs = []
+    if 845 <= hm < 925:
+        jobs.append(("opportunity", "daily_watchlist"))
+    if 1615 <= hm < 2000:
+        jobs.append(("swing", "swing_watchlist"))
+    for name, table in jobs:
+        if _AUTO_SCAN_DONE.get(name) == today:
+            continue
+        try:
+            from lib.snapshots import connect as _c
+            with _c() as c:
+                have = c.execute(f"SELECT 1 FROM {table} WHERE date_str=?", (today,)).fetchone()
+            _AUTO_SCAN_DONE[name] = today
+            if have:
+                log.info("Auto %s scan: today's scan already saved, skipping", name)
+                continue
+            t0 = time.time()
+            if name == "opportunity":
+                from lib.premarket_scanner import run_premarket_scan
+                run_premarket_scan()
+            else:
+                from lib.swing_scanner import run_swing_scan
+                run_swing_scan()
+            log.info("Auto %s scan done in %.0fs", name, time.time() - t0)
+        except Exception as e:
+            log.warning("auto %s scan failed: %s", name, e)
+
+
 def main(market_hours_only: bool = True):
     init_db()
     from lib.logging_setup import setup_logging
@@ -1571,6 +1611,11 @@ def main(market_hours_only: bool = True):
                 log.info("Collector idle — outside RTH (%s ET). Next check in 5 min.",
                           now_et.strftime("%a %H:%M"))
                 last_off_hours_log = now_ts
+            # ---- 2026-12-01 (Shan): scans run themselves so nobody waits.
+            # Opportunity Scanner 08:45-09:25 ET, Swing Scanner from 16:15 ET,
+            # once per weekday each (skipped when today's scan already exists,
+            # e.g. someone ran it by hand).
+            _auto_scans()
             # ---- Nightly swing-outcome grading (once per weekday, post-close).
             # Keeps the swing edge gate's bucket stats current without a
             # manual `python -m lib.swing_outcomes nightly` run. Incremental:

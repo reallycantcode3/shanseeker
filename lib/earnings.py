@@ -154,14 +154,21 @@ def refresh_earnings_cache(tickers: list[str], max_age_seconds: int = CACHE_TTL_
     now = time.time()
     out: dict[str, Optional[date]] = {}
     total = len(tickers)
-    for i, t in enumerate(tickers):
+    # 2026-12-01: stale names are fetched 4 at a time (was one by one).
+    stale = []
+    for t in tickers:
         existing, fetched = _from_db(t)
         if fetched and (now - fetched) < max_age_seconds:
             out[t.upper()] = existing
         else:
-            d = _fetch_one_yf(t)
-            _write_db(t, d)
-            out[t.upper()] = d
+            stale.append(t)
+    if stale:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for t, d in zip(stale, ex.map(_fetch_one_yf, stale)):
+                _write_db(t, d)
+                out[t.upper()] = d
+    for i, t in enumerate(tickers):
         if progress_cb:
             try:
                 progress_cb(i + 1, total, t)

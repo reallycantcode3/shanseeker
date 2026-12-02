@@ -2040,3 +2040,33 @@ def finalize_expired_plans(now: float | None = None) -> int:
                           WHERE id=?""", (end, rr, rr, rr, r["id"]))
         n += 1
     return n
+
+
+# ---------- Scanner speedups (2026-12-01) ----------
+
+def fresh_snapshot(ticker: str, max_age_s: float = 300.0) -> GexSnapshot | None:
+    """The collector's latest stored GEX snapshot for `ticker` if it is at most
+    `max_age_s` old, else None. Lets the scanners skip a Bullflow call for the
+    51 names the collector already tracks."""
+    now = time.time()
+    with connect() as c:
+        r = c.execute("SELECT captured_at FROM snapshots WHERE ticker=? ORDER BY captured_at DESC LIMIT 1",
+                      (ticker.upper(),)).fetchone()
+    if not r or now - r["captured_at"] > max_age_s:
+        return None
+    return snapshot_at_or_before(ticker, now)
+
+
+def netgex_for_scan(client, ticker: str, max_age_s: float = 300.0):
+    """(snapshot, used_api) for the scanners: a fresh stored snapshot when the
+    collector has one, else ONE Bullflow call (a 429 waits 10 s and retries once)."""
+    snap = fresh_snapshot(ticker, max_age_s)
+    if snap is not None and snap.strikes:
+        return snap, False
+    try:
+        return client.netgex(ticker), True
+    except Exception as e:
+        if "429" in str(e):
+            time.sleep(10)
+            return client.netgex(ticker), True
+        raise
