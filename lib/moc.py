@@ -455,4 +455,152 @@ def state(now: datetime | None = None, day: str | None = None) -> dict:
         "stats_asof": stats.get("asof"), "stats_sample": stats.get("sample"), "stats_split": stats.get("split_note"),
         "history": history(20),
         "n_ticks": len(tk),
+        **extras(day, spx, (last or {}).get("gex"), (last or {}).get("options") or [], imbalance_for(day),
+                 letf_flow((move_bps or 0.0) / 100.0, letf["funds"])["total_usd"] if move_bps is not None else None),
     }
+
+
+# ------------------------------------------------------------------ calendar + 15:48 Telegram read (2026-12-02)
+# NYSE full holidays and 13:00 closes. Check each December for the next year.
+HOLIDAYS = {"2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+            "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"}
+HALF_DAYS = {"2026-12-24", "2027-11-26"}
+
+# Amendment 2 (out_a2.md): median |15:50 -> close| 2023-2026 by the prior session's SPX + SPXW net GEX sign.
+# The A2-Q1 size model FAILED against a trailing median, so these plain medians are the size estimate.
+TYPICAL_LAST10_BPS = {"positive": 7.7, "negative": 9.7}
+FADE_MIN_BPS = 25.0          # Amendment 2 forward rule: |day move at 15:50| >= 0.25 %
+FADE_FROM = "2026-12-02"     # forward count starts here; earlier sessions never count
+
+
+def session_type(d: date) -> str:
+    """'closed', 'half' (13:00 close) or 'full'."""
+    s = d.isoformat()
+    if d.weekday() >= 5 or s in HOLIDAYS:
+        return "closed"
+    return "half" if s in HALF_DAYS else "full"
+
+
+def fade_lean(move_bps: float | None) -> int:
+    """Exploratory fade side: -1 lower, +1 higher, 0 no lean (move under FADE_MIN_BPS or unknown)."""
+    if move_bps is None or abs(move_bps) < FADE_MIN_BPS:
+        return 0
+    return -1 if move_bps > 0 else 1
+
+
+def straddle_pts(options: list[dict]) -> float | None:
+    """ATM put ask + call ask in SPX points (XSP x 10)."""
+    p = next((o for o in options if o.get("right") == "P" and o.get("ask")), None)
+    c = next((o for o in options if o.get("right") == "C" and o.get("ask")), None)
+    if not (p and c) or p.get("strike") != c.get("strike"):
+        return None
+    return round((p["ask"] + c["ask"]) * p.get("mult", 1.0), 2)
+
+
+def telegram_text(day: str, et: str, spx: float, move_bps: float | None, gamma_prior: str | None, gex0: dict | None,
+                  options: list[dict], fwd: dict | None = None, stale: bool = False) -> tuple[str, dict]:
+    """The 15:48 Telegram read. Arithmetic and labels only. Returns (text, record for the log)."""
+    regime = gamma_prior if gamma_prior in TYPICAL_LAST10_BPS else None
+    typ_bps = TYPICAL_LAST10_BPS.get(regime, sum(TYPICAL_LAST10_BPS.values()) / 2)
+    typ_pts = round(typ_bps * spx / 1e4, 1)
+    lean = fade_lean(move_bps)
+    L = []
+    L.append("MOC read %s %s ET%s" % (day, et, "  (feed stale: vendor fallback)" if stale else ""))
+    mv = ("%+.2f%% (%+.1f pts)" % (move_bps / 100, spx - spx / (1 + move_bps / 1e4))) if move_bps is not None else "n/a"
+    L.append("SPX %s | day %s" % (format(spx, ",.2f"), mv))
+    L.append("Gamma: prior close %s%s" % (regime or "unknown",
+             (" | 0DTE near spot %s, biggest strikes %s / %s" % (gex0["sign"], gex0.get("biggest_below"), gex0.get("biggest_above"))) if gex0 else ""))
+    L.append("")
+    L.append("SIZE (15:50 to close): typical %.1f pts (%.1f bps, %s-gamma days 2023-26)." % (typ_pts, typ_bps, regime or "all"))
+    st = straddle_pts(options)
+    if st:
+        L.append("Market charges %.1f pts (XSP ATM straddle at the ask) = %.1fx typical." % (st, st / typ_pts if typ_pts else 0))
+    L.append("A2 test: the 15:50 straddle had no edge selling or buying (2026, n 208).")
+    L.append("")
+    if lean:
+        f = fwd or {}
+        L.append("LEAN: %s (fade the day). EXPLORATORY: 2026 63%%, Nov 67%%; forward count %d/90%s." %
+                 ("LOWER" if lean < 0 else "HIGHER", f.get("n", 0),
+                  (", %d faded" % f.get("hits", 0)) if f.get("n") else ""))
+        L.append("Why-test (A2-F) did not support a mechanism. Not a tested edge.")
+    else:
+        L.append("LEAN: none (day move under 0.25%, or unknown). No tested rule gives a direction today.")
+    L.append("")
+    best = None
+    side = "P" if lean < 0 else ("C" if lean > 0 else None)
+    rows = [o for o in options if o.get("ask") and (side is None or o.get("right") == side)]
+    if rows:
+        L.append("CONTRACT MATH (arithmetic, not a recommendation):")
+        for o in rows:
+            cm = contract_math(spx, o["strike_spx"], o["right"], o.get("bid") or 0.0, o["ask"], typ_pts, o.get("mult", 1.0))
+            o2 = {**o, **cm}
+            L.append("%s %g%s ask %.2f = $%.0f | break-even %s | needs %.1f pts = %.1fx typical | spread %s%%" % (
+                o.get("root", "XSP"), o["strike"], o["right"], o["ask"], cm["cost_usd"], format(cm["breakeven_spx"], ",.1f"),
+                cm["needs_pts"], cm["needs_vs_typical"] or 0, cm["spread_pct"]))
+            if side and (best is None or (o2["needs_vs_typical"] or 99) < (best["needs_vs_typical"] or 99)):
+                best = o2
+        if best:
+            verdict = ("inside a typical move" if (best["needs_vs_typical"] or 99) <= 1.0 else "needs MORE than a typical move")
+            L.append("Best fit on the lean side: %s %g%s, %s." % (best.get("root", "XSP"), best["strike"], best["right"], verdict))
+    else:
+        L.append("No option quotes (Robinhood).")
+    L.append("Imbalance publishes 15:50; paste it at /moc. Robinhood closes 0DTE XSP at 16:00.")
+    rec = {"day": day, "et": et, "spx": spx, "move_bps": move_bps, "gamma_prior": regime, "lean": lean,
+           "typical_pts": typ_pts, "straddle_pts": st,
+           "best": ({k: best.get(k) for k in ("symbol", "strike", "right", "ask", "needs_pts", "needs_vs_typical")} if best else None)}
+    return "\n".join(L), rec
+
+
+def forward_fade_count(rows: list[dict]) -> dict:
+    """Amendment 2 forward count from the history() rows: sessions from FADE_FROM with |day move at 15:50| >= 0.25 %."""
+    n = hits = 0
+    for r in rows:
+        if r.get("day", "") < FADE_FROM or r.get("faded_day") is None:
+            continue
+        if abs(r.get("day_move_bps_1550") or 0) < FADE_MIN_BPS:
+            continue
+        n += 1
+        hits += 1 if r["faded_day"] else 0
+    return {"n": n, "hits": hits}
+
+
+# ------------------------------------------------------------------ page extras (2026-12-02, PLAN_V2 section 3)
+REGIME_FILE = HERE.parent / "data" / "moc_regime.json"     # written by moc_telegram.py (15:25 and 15:48 ET)
+IMB_TYPICAL_MUSD = 1600.0    # median |S&P 500 imbalance| across 19 published prints, November 2026 (research.md)
+
+
+def regime_for(day: str) -> str | None:
+    try:
+        d = json.loads(REGIME_FILE.read_text(encoding="utf-8"))
+        return d.get("regime") if d.get("day") == day else None
+    except Exception:
+        return None
+
+
+def pin_of(gex: dict | None, spx: float | None) -> dict | None:
+    """Biggest |net GEX| 0DTE strike within 1% of spot (from the stored tick) and the distance to it."""
+    if not gex or not spx or not gex.get("top"):
+        return None
+    t = max(gex["top"], key=lambda r: abs(r["net"]))
+    return {"strike": t["strike"], "dist_pts": round(t["strike"] - spx, 1)}
+
+
+def extras(day: str, spx: float | None, gex: dict | None, options: list, imb: dict | None, letf_usd: float | None) -> dict:
+    reg = regime_for(day)
+    typ_bps = TYPICAL_LAST10_BPS.get(reg) if reg else None
+    typ_pts = round(typ_bps * spx / 1e4, 1) if (typ_bps and spx) else None
+    st = straddle_pts(options)
+    imb_ctx = None
+    if imb and imb.get("sp500_musd") is not None:
+        exp_m = (letf_usd or 0.0) / 1e6
+        imb_ctx = {"vs_typical": round(imb["sp500_musd"] / IMB_TYPICAL_MUSD, 2), "expected_letf_musd": round(exp_m),
+                   "surprise_musd": round(imb["sp500_musd"] - exp_m)}
+    try:
+        fwd = forward_fade_count(history(400))
+    except Exception:
+        fwd = {"n": 0, "hits": 0}
+    return {"session": session_type(date.fromisoformat(day)), "regime_prior": reg,
+            "size": {"typical_bps": typ_bps, "typical_pts": typ_pts, "straddle_pts": st,
+                     "ratio": round(st / typ_pts, 2) if (st and typ_pts) else None,
+                     "by_regime_bps": TYPICAL_LAST10_BPS},
+            "pin": pin_of(gex, spx), "imbalance_ctx": imb_ctx, "fade_forward": {**fwd, "from": FADE_FROM, "target": 90}}

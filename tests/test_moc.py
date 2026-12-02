@@ -237,5 +237,65 @@ class TestPollAndState(Base):
         self.assertTrue(all(not r["applies_now"] for r in s["reads"]))
 
 
+class TestTelegramRead(unittest.TestCase):
+    OPTS = [{"symbol": "XSP261201P00741000", "root": "XSP", "right": "P", "strike": 741.0, "strike_spx": 7410.0,
+             "bid": 0.25, "ask": 0.27, "mult": 10.0},
+            {"symbol": "XSP261201C00741000", "root": "XSP", "right": "C", "strike": 741.0, "strike_spx": 7410.0,
+             "bid": 0.24, "ask": 0.26, "mult": 10.0}]
+
+    def test_calendar(self):
+        self.assertEqual(moc.session_type(date(2026, 12, 25)), "closed")
+        self.assertEqual(moc.session_type(date(2026, 12, 24)), "half")
+        self.assertEqual(moc.session_type(date(2026, 12, 5)), "closed")       # Saturday
+        self.assertEqual(moc.session_type(date(2026, 12, 2)), "full")
+
+    def test_fade_lean_needs_quarter_percent(self):
+        self.assertEqual(moc.fade_lean(93.0), -1)
+        self.assertEqual(moc.fade_lean(-30.0), 1)
+        self.assertEqual(moc.fade_lean(20.0), 0)
+        self.assertEqual(moc.fade_lean(None), 0)
+
+    def test_straddle_in_spx_points(self):
+        self.assertAlmostEqual(moc.straddle_pts(self.OPTS), 5.3)
+        self.assertIsNone(moc.straddle_pts(self.OPTS[:1]))
+
+    def test_text_lean_side_only_and_labels(self):
+        t, rec = moc.telegram_text("2026-12-01", "15:48", 7412.7, 93.0, "positive", None, list(self.OPTS), {"n": 3, "hits": 2})
+        self.assertEqual(rec["lean"], -1)
+        self.assertIn("LOWER", t)
+        self.assertIn("EXPLORATORY", t)
+        self.assertIn("not a recommendation", t)
+        self.assertNotIn("741C", t)                                            # calls hidden when the lean is lower
+        self.assertEqual(rec["best"]["right"], "P")
+        self.assertAlmostEqual(rec["typical_pts"], round(7.7 * 7412.7 / 1e4, 1))
+
+    def test_text_no_lean_shows_both_sides(self):
+        t, rec = moc.telegram_text("2026-12-01", "15:48", 7412.7, 10.0, None, None, list(self.OPTS))
+        self.assertEqual(rec["lean"], 0)
+        self.assertIn("741P", t)
+        self.assertIn("741C", t)
+        self.assertIsNone(rec["best"])
+
+    def test_forward_count_starts_at_amendment(self):
+        rows = [{"day": "2026-12-01", "day_move_bps_1550": 98.0, "faded_day": True},
+                {"day": "2026-12-02", "day_move_bps_1550": 40.0, "faded_day": True},
+                {"day": "2026-12-03", "day_move_bps_1550": -30.0, "faded_day": False},
+                {"day": "2026-12-04", "day_move_bps_1550": 10.0, "faded_day": True}]
+        self.assertEqual(moc.forward_fade_count(rows), {"n": 2, "hits": 1})
+
+
+class TestPageExtras(unittest.TestCase):
+    def test_pin_is_biggest_abs_strike(self):
+        g = {"top": [{"strike": 7400.0, "net": 5.0}, {"strike": 7420.0, "net": -9.0}]}
+        self.assertEqual(moc.pin_of(g, 7412.7), {"strike": 7420.0, "dist_pts": 7.3})
+        self.assertIsNone(moc.pin_of(None, 7412.7))
+
+    def test_extras_imbalance_surprise(self):
+        e = moc.extras("2026-12-01", 7412.7, None, [], {"sp500_musd": 614.0}, 810e6)
+        self.assertEqual(e["imbalance_ctx"], {"vs_typical": 0.38, "expected_letf_musd": 810, "surprise_musd": -196})
+        self.assertEqual(e["session"], "full")
+        self.assertEqual(e["fade_forward"]["from"], moc.FADE_FROM)
+
+
 if __name__ == "__main__":
     unittest.main()

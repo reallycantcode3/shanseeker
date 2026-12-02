@@ -47,6 +47,7 @@
   <div class="panel"><div class="moc-h">After the imbalance: 15:50 to 15:52</div><div id="m-jump"></div></div>
   <div class="panel"><div class="moc-h">Forced flow: S&amp;P leveraged funds</div><div id="m-letf"></div></div>
   <div class="panel"><div class="moc-h">Gamma, today's expiry (within 1% of spot)</div><div id="m-gex"></div></div>
+  <div class="panel"><div class="moc-h">Size: typical move vs what the market charges</div><div id="m-size"></div></div>
   <div class="panel"><div class="moc-h">Days like this</div><div id="m-bucket"></div></div>
   <div class="panel"><div class="moc-h">Calendar</div><div id="m-cal"></div></div>
 </div>
@@ -60,6 +61,7 @@
 
 <div class="panel">
   <div class="moc-h">Forward log (graded after each close)</div>
+  <div class="muted" id="m-fwd" style="font-size:11px; margin-bottom:6px;"></div>
   <table class="moc-table" id="m-log"></table>
 </div>
 
@@ -92,18 +94,26 @@ async function load(){
   document.getElementById('m-sample').textContent = 'Sample: '+(d.stats_sample||'')+' ('+(d.stats_split||'')+'). Tables built '+(d.stats_asof||'')+'. EXPLORATORY = seen in the data, not predicted in advance: do not treat it as proven.';
 
   const im = d.imbalance;
-  document.getElementById('m-imb').innerHTML = im? (row('S&P 500', sgn(im.sp500_musd,0,' M'))+row('Nasdaq 100', sgn(im.ndx_musd,0,' M'))+row('Dow 30', sgn(im.dow_musd,0,' M'))+row('Mag 7', sgn(im.mag7_musd,0,' M'))+'<div class="muted" style="font-size:11px;">source: '+esc(im.source)+(im.posted_at?' · '+esc(im.posted_at):'')+'. No tested link from this number to the last 10 minutes yet: it is being logged.</div>')
+  document.getElementById('m-imb').innerHTML = im? (row('S&P 500', sgn(im.sp500_musd,0,' M'))+row('Nasdaq 100', sgn(im.ndx_musd,0,' M'))+row('Dow 30', sgn(im.dow_musd,0,' M'))+row('Mag 7', sgn(im.mag7_musd,0,' M'))+(d.imbalance_ctx? row('S&P vs typical size', num(d.imbalance_ctx.vs_typical,2)+'x of $1.6B')+row('Expected from leveraged funds', sgn(d.imbalance_ctx.expected_letf_musd,0,' M'))+row('Surprise (published minus expected)', sgn(d.imbalance_ctx.surprise_musd,0,' M')):'')+'<div class="muted" style="font-size:11px;">source: '+esc(im.source)+(im.posted_at?' · '+esc(im.posted_at):'')+'. No tested link from this number to the last 10 minutes yet: it is being logged.</div>')
     : '<div class="muted" style="font-size:12px;">Not captured today. The free public post is checked from 15:50:20; paste it below if you have it.</div>';
   const mk = d.marks||{};
   document.getElementById('m-jump').innerHTML = row('SPX at 15:30', num(mk.p1530,2))+row('SPX at 15:50', num(mk.p1550,2))+row('SPX at 15:52', num(mk.p1552,2))+row('Jump', mk.jump_pts!=null? sgn(mk.jump_pts,2,' pts')+' ('+sgn(mk.jump_bps,1,' bps')+')':'—')+row('Close', num(mk.close,2));
   const L = d.letf;
   document.getElementById('m-letf').innerHTML = L? (row('Estimate into the close', '<b>'+usd(L.total_usd)+'</b>')+row('Per 1% SPX move', '$'+num(L.per_1pct_usd/1e6,0)+'M')+'<div class="muted" style="font-size:11px;">Assets x (L² − L) x the day\'s move, fund sizes as of '+esc(L.asof)+'. Always the same direction as the day. Tested as a direction call: no evidence. Read it as size, not direction.</div>') : '<div class="muted">needs the SPX day move</div>';
   const g = d.gex;
-  document.getElementById('m-gex').innerHTML = g? (row('Net', '<span class="'+(g.sign==='positive'?'moc-up':'moc-dn')+'">'+esc(g.sign)+'</span> ('+num(g.net/1e9,2)+'B)')+row('Biggest strikes', g.top.map(t=>num(t.strike,0)).join(', '))+row('Biggest below / above', num(g.biggest_below,0)+' / '+num(g.biggest_above,0))+'<div class="muted" style="font-size:11px;">Positive = moves tend to be damped and price held near the big strikes; negative = moves can extend. Regime test: see the study.</div>') : '<div class="muted">no SPX map yet today</div>';
+  document.getElementById('m-gex').innerHTML = g? (row('Net', '<span class="'+(g.sign==='positive'?'moc-up':'moc-dn')+'">'+esc(g.sign)+'</span> ('+num(g.net/1e9,2)+'B)')+row('Biggest strikes', g.top.map(t=>num(t.strike,0)).join(', '))+row('Biggest below / above', num(g.biggest_below,0)+' / '+num(g.biggest_above,0))+(d.pin? row('Biggest strike, distance', num(d.pin.strike,0)+' ('+sgn(d.pin.dist_pts,1,' pts')+')'):'')+'<div class="muted" style="font-size:11px;">Positive = moves tend to be damped and price held near the big strikes; negative = moves can extend. Regime test: see the study.</div>') : '<div class="muted">no SPX map yet today</div>';
   const b = d.bucket;
   document.getElementById('m-bucket').innerHTML = b? (row('Day move at 15:30', b.lo<-9000? ('below '+num(b.hi,0)+' bps') : (b.hi>9000? (num(b.lo,0)+' bps or more') : (num(b.lo,0)+' to '+num(b.hi,0)+' bps')))+row('Sessions', num(b.n,0))+row('Last 30 min went with the day', num(b.pct_with_day_last30,0)+'%')+row('Last 10 min went with the day', num(b.pct_with_day_last10,0)+'%')+row('Typical last 30 / last 10', num(b.med_abs_last30_bps,1)+' / '+num(b.med_abs_last10_bps,1)+' bps')+row('Typical last 10 in SPX points', d.typical_last10_pts!=null? num(d.typical_last10_pts,1):'—')) : '<div class="muted">needs the SPX day move</div>';
+  const z = d.size||{}; const rg = d.regime_prior;
+  document.getElementById('m-size').innerHTML = row('Prior-day gamma', rg? '<span class="'+(rg==='positive'?'moc-up':'moc-dn')+'">'+esc(rg)+'</span>':'<span class="muted">not read yet (15:25 ET)</span>')
+    +row('Typical 15:50 to close', z.typical_pts!=null? num(z.typical_pts,1)+' pts ('+num(z.typical_bps,1)+' bps)':'—')
+    +row('ATM XSP straddle (ask, in SPX pts)', z.straddle_pts!=null? num(z.straddle_pts,1)+' pts':'—')
+    +row('Straddle vs typical', z.ratio!=null? num(z.ratio,2)+'x':'—')
+    +'<div class="muted" style="font-size:11px;">Typical = median 2023-2026 by prior-day gamma ('+num((z.by_regime_bps||{}).positive,1)+' bps positive, '+num((z.by_regime_bps||{}).negative,1)+' bps negative). Amendment 2: a size model did not beat this median, and the 15:50 straddle had no edge selling or buying (2026, n 208).</div>';
+  const fw = d.fade_forward||{};
+  document.getElementById('m-fwd').textContent = 'Amendment 2 forward count (fade the day when the move at 15:50 is 0.25% or more, from '+(fw.from||'')+'): '+(fw.n||0)+' of '+(fw.target||90)+' sessions, '+(fw.hits||0)+' faded. Sessions before '+(fw.from||'')+' do not count.';
   const c = d.calendar||{};
-  document.getElementById('m-cal').innerHTML = ['month_end','quarter_end','first_day_of_month','monthly_expiry','quad_witching'].map(k=>row(k.replace(/_/g,' '), c[k]?'<b class="moc-warn">YES</b>':'no')).join('')+'<div class="muted" style="font-size:11px;">Month-end and expiry rules tested: no evidence (about 90 sessions each).</div>';
+  document.getElementById('m-cal').innerHTML = row('Session', d.session==='half'?'<b class="moc-warn">13:00 close: the 15:30-16:00 window does not apply</b>':esc(d.session||'—'))+['month_end','quarter_end','first_day_of_month','monthly_expiry','quad_witching'].map(k=>row(k.replace(/_/g,' '), c[k]?'<b class="moc-warn">YES</b>':'no')).join('')+'<div class="muted" style="font-size:11px;">Month-end and expiry rules tested: no evidence (about 90 sessions each).</div>';
 
   let o = '<tr><th>Contract</th><th>Bid / ask</th><th>Cost</th><th>Break-even SPX</th><th>Needs</th><th>Typical</th><th>Needs vs typical</th></tr>';
   (d.options||[]).forEach(x=>{ const hard = x.needs_vs_typical!=null && x.needs_vs_typical>1;
@@ -111,9 +121,10 @@ async function load(){
   if(!(d.options||[]).length) o += '<tr><td colspan="7" class="muted">No option quotes yet (they are read during 15:30-16:00 ET).</td></tr>';
   document.getElementById('m-opts').innerHTML = o;
 
-  let l = '<tr><th>Day</th><th>Day move at 15:50</th><th>Imbalance S&P</th><th>Jump 15:50-52</th><th>Last 10 min</th><th>Faded the day?</th><th>Jump continued?</th></tr>';
-  (d.history||[]).forEach(x=>{ l += '<tr><td>'+esc(x.day)+'</td><td>'+sgn(x.day_move_bps_1550!=null?x.day_move_bps_1550/100:null,2,'%')+'</td><td>'+sgn(x.imbalance_sp500_musd,0,' M')+'</td><td>'+sgn(x.jump_pts,1,' pts')+'</td><td>'+sgn(x.last10_pts,1,' pts')+'</td><td>'+(x.faded_day==null?'—':(x.faded_day?'yes':'no'))+'</td><td>'+(x.jump_continued==null?'—':(x.jump_continued?'yes':'no'))+'</td></tr>'; });
-  if(!(d.history||[]).length) l += '<tr><td colspan="7" class="muted">No sessions recorded yet.</td></tr>';
+  let l = '<tr><th>Day</th><th>Day move at 15:50</th><th>Imbalance S&P</th><th>Jump 15:50-52</th><th>Last 10 min</th><th>Faded the day?</th><th>Jump continued?</th><th>Counts (A2)</th></tr>';
+  const fwFrom = (d.fade_forward||{}).from||'9999';
+  (d.history||[]).forEach(x=>{ l += '<tr><td>'+esc(x.day)+'</td><td>'+sgn(x.day_move_bps_1550!=null?x.day_move_bps_1550/100:null,2,'%')+'</td><td>'+sgn(x.imbalance_sp500_musd,0,' M')+'</td><td>'+sgn(x.jump_pts,1,' pts')+'</td><td>'+sgn(x.last10_pts,1,' pts')+'</td><td>'+(x.faded_day==null?'—':(x.faded_day?'yes':'no'))+'</td><td>'+(x.jump_continued==null?'—':(x.jump_continued?'yes':'no'))+'</td><td>'+((x.day>=fwFrom && x.day_move_bps_1550!=null && Math.abs(x.day_move_bps_1550)>=25)?'yes':'<span class="muted">no</span>')+'</td></tr>'; });
+  if(!(d.history||[]).length) l += '<tr><td colspan="8" class="muted">No sessions recorded yet.</td></tr>';
   document.getElementById('m-log').innerHTML = l;
 }
 async function saveImb(){
