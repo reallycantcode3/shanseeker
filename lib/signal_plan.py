@@ -233,8 +233,9 @@ def signal_tag(direction: str, plan: dict, chart_read) -> tuple[str, str]:
 
 
 def visibility(checklist_d: dict, plan: dict) -> str:
+    # 2026-12-02 (Shan): ADR is GRADED, not required. On 12-02 0 of 140 signals had an ADR
+    # clean close AND R:R >= 3 (fades at extremes rarely close beyond the ADR line in the
+    # trade direction). The ADR result stays in checklist_json and on /performance.
     votes = (checklist_d or {}).get("votes", 0)
     rr = (plan or {}).get("rr")
-    adr_ok = bool((checklist_d or {}).get("adr"))   # required (Shan 2026-12-01)
-    return "shown" if (votes >= SHOW_MIN_VOTES and adr_ok
-                       and rr is not None and rr >= SHOW_MIN_RR) else "quiet"
+    return "shown" if (votes >= SHOW_MIN_VOTES and rr is not None and rr >= SHOW_MIN_RR) else "quiet"

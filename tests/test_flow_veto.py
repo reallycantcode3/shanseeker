@@ -27,3 +27,10 @@ def test_aligned_flow_passes():
 def test_opposing_flow_vetoes():
     c = _ck([_alert(False, sym="O:AAPL261204P00350000"), _alert(False, sym="O:AAPL261204P00350000")])
     assert c["flow"] is False and c["flow_state"] == "opposing"
+
+
+def test_shown_without_adr_needs_votes_and_rr():
+    ck = {"votes": 3, "adr": False}
+    assert sp.visibility(ck, {"rr": 3.2}) == "shown"
+    assert sp.visibility(ck, {"rr": 2.9}) == "quiet"
+    assert sp.visibility({"votes": 2, "adr": True}, {"rr": 5}) == "quiet"

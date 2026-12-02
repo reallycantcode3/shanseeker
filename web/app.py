@@ -3364,8 +3364,12 @@ def _following_quiet(limit: int = 6) -> list[dict]:
             ck = json.loads(r.get("checklist_json") or "{}")
         except Exception:
             ck = {}
+        if "flow_state" not in ck and not ck.get("flow") and "score 0.0" in (ck.get("flow_note") or ""):
+            ck["flow"] = True    # pre-veto row with no flow at all: passes under the 12-02 veto rule
         votes = sum(bool(ck.get(k)) for k in ("regime", "location", "flow"))
-        missing = [n for k, n in (("regime", "regime"), ("location", "location"), ("flow", "flow"), ("adr", "ADR close"))
+        # ADR is graded, not required (2026-12-02), so it is not listed as missing
+        missing = [n for k, n in (("regime", "regime"), ("location", "location"),
+                                  ("flow", "opposing flow" if ck.get("flow_state") == "opposing" else "flow"))
                    if not ck.get(k)]
         rr = r.get("plan_rr")
         if rr is not None and rr < 3:
@@ -3380,10 +3384,10 @@ def _following_quiet(limit: int = 6) -> list[dict]:
                     "time": _dt.fromtimestamp(r["fired_at"], et).strftime("%H:%M"), "entry": entry, "stop": stop,
                     "t1": r.get("plan_t1"), "rr": rr, "votes": votes, "adr": bool(ck.get("adr")),
                     "result": r.get("plan_result") or "open", "r_now": r_now, "missing": missing})
-    # closest to a shown signal first: checklist votes + ADR + R:R>=3 (0..5), then R:R
+    # closest to a shown signal first: checklist votes + R:R>=3 (0..4), then ADR, then R:R
     for x in out:
-        x["met"] = x["votes"] + int(x["adr"]) + int((x["rr"] or 0) >= 3)
-    out.sort(key=lambda x: (x["result"] != "open", -x["met"], -(x["rr"] or 0)))
+        x["met"] = x["votes"] + int((x["rr"] or 0) >= 3)   # 0..4; ADR shown as a bonus tag only
+    out.sort(key=lambda x: (x["result"] != "open", -x["met"], not x["adr"], -(x["rr"] or 0)))
     best = []
     for x in out:
         k = (x["ticker"], x["direction"])

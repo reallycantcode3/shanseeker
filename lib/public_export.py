@@ -134,8 +134,7 @@ def build_payload(days: int = 14) -> dict:
         "premarket": _safe(premarket_export),
         "swing": _safe(swing_export),
         "moc": _safe(moc_export),
-        "rules": {"show": "PA trigger + regime + location + flow (3/3), clean close beyond ADR in the trade "
-                          "direction, plan R:R >= 3:1",
+        "rules": {"show": "PA trigger + regime + location, no opposing flow, plan R:R >= 3:1 (ADR close graded, not required)",
                   "adr": "ADR = 14-day average daily range; lines at today's open +/- ADR/2"},
     }
 
