@@ -423,6 +423,7 @@ def signal_performance(days: int = 60) -> dict:
         except Exception:
             ck = {}
         r["_votes"] = f"{ck.get('votes', '?')}/3"
+        r["_flow"] = ck.get("flow_state") or ("aligned (old rule)" if ck.get("flow") else "none/opposing (old rule)")
         r["_adr"] = ("ADR confirmed" if ck.get("adr") else
                      ("ADR not confirmed" if "adr" in ck else "pre-ADR"))
         try:
@@ -489,6 +490,7 @@ def signal_performance(days: int = 60) -> dict:
     for title, key in (("Shown vs quiet", "visibility"), ("Tag", "signal_tag"),
                        ("Setup", "setup_type"), ("Checklist votes", "_votes"),
                        ("ADR clean close", "_adr"),
+                       ("Flow state", "_flow"),
                        ("Plan gate (R:R)", "plan_gate"), ("Deflection level", "_level"),
                        ("Time of day (ET)", "_time"),
                        # 2026-12-02: fire-time context (context_json), from 12-02 PM on

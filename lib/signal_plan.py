@@ -10,7 +10,11 @@ Families
   regime    fade setups in +gamma, go-with setups in -gamma
   location  entry sits at an extreme: a premium key level or a significant GEX
             node within LOCATION_BPS on the deflection side
-  flow      aligned, filtered flow outweighs opposing flow (tag, one vote max)
+  flow      VETO since 2026-12-02 (Shan): passes unless filtered flow points AGAINST the
+            trade (opposing score >= FLOW_MIN_SCORE and opposing premium > aligned).
+            No flow = pass (106/113 signals on 12-02 had none; index flow is excluded,
+            so SPY/QQQ could never pass the old requirement). flow_state records
+            aligned / none / opposing so the three can be graded apart.
 
 Confidence = 70 + 10 x (regime + location + flow): 70 / 80 / 90 / 100.
 The 85 fire bar therefore means "PA trigger + at least 2 of the 3 families".
@@ -155,15 +159,21 @@ def checklist(setup_type: str, direction: str, entry: float, analysis, chart_rea
                 location_ok, location_note = True, f"{label} {d:+.0f}bps"
                 break
 
-    flow_ok = False
-    flow_note = "no flow"
+    # 2026-12-02: flow is a VETO, not a requirement (see module docstring).
+    flow_ok, flow_state, flow_note = True, "none", "no flow (neutral)"
     try:
         from .setups import _flow_summary
         f = _flow_summary(alerts, direction)
+        other = "bearish" if direction == "bullish" else "bullish"
+        opp_score = _flow_summary(alerts, other)["aligned_score"]
         opp = f["bearish_premium"] if direction == "bullish" else f["bullish_premium"]
-        flow_ok = f["aligned_score"] >= FLOW_MIN_SCORE and f["aligned_premium"] > opp
-        flow_note = (f"aligned score {f['aligned_score']:.1f}, ${f['aligned_premium']/1e6:.2f}M "
-                     f"vs ${opp/1e6:.2f}M opposing (side unknown)")
+        if f["aligned_score"] >= FLOW_MIN_SCORE and f["aligned_premium"] > opp:
+            flow_state = "aligned"
+        elif opp_score >= FLOW_MIN_SCORE and opp > f["aligned_premium"]:
+            flow_ok, flow_state = False, "opposing"
+        if f["aligned_score"] or opp_score:
+            flow_note = (f"{flow_state}: aligned score {f['aligned_score']:.1f} ${f['aligned_premium']/1e6:.2f}M "
+                         f"vs opposing {opp_score:.1f} ${opp/1e6:.2f}M (side unknown)")
     except Exception:
         pass
 
@@ -179,6 +189,7 @@ def checklist(setup_type: str, direction: str, entry: float, analysis, chart_rea
     return {
         "pa": pa, "regime": regime_ok, "location": location_ok, "flow": flow_ok,
         "regime_note": regime or "unknown", "location_note": location_note, "flow_note": flow_note,
+        "flow_state": flow_state,
         "adr": adr_ok, "adr_note": adr_note,
         "votes": votes, "confidence": conf,
     }
