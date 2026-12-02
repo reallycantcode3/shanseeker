@@ -97,6 +97,7 @@
       /* 2026-12-02: no blink - big prints are silent now */
     }
     .bp-pill:hover { animation-play-state: paused; opacity: 1; background: #a02828; }
+    .sb-follow-head { display:flex; justify-content:space-between; align-items:center; margin:10px 0 6px; font-size:11px; font-weight:700; letter-spacing:.4px; text-transform:uppercase; color: var(--muted, #9aa3b5); }
   </style>
   <script>
     // MISC dropdown — click to toggle, click outside to close
@@ -132,6 +133,13 @@
       <div id="sidebar-setups" class="sidebar-list">
         <div class="sidebar-empty muted">Loading…</div>
       </div>
+      <div class="sb-follow-head">
+        <span>👀 Following (quiet)</span>
+        <a href="/alerts-log?days=1&view=quiet" class="muted" style="font-size:10px;">all →</a>
+      </div>
+      <div id="sidebar-following" class="sidebar-list">
+        <div class="sidebar-empty muted">No quiet setups today yet.</div>
+      </div>
       <details id="sidebar-observed-wrap" class="sidebar-observed" hidden>
         <summary>
           <span class="sb-observed-icon">👁️</span>
@@ -140,15 +148,6 @@
         </summary>
         <div id="sidebar-observed" class="sidebar-list sidebar-list-observed"></div>
       </details>
-    </div>
-    <div class="sidebar-section">
-      <div class="sidebar-header">
-        <span>👀 Following (quiet)</span>
-        <a href="/alerts-log?days=1&view=quiet" class="muted" style="font-size:10px;">all →</a>
-      </div>
-      <div id="sidebar-following" class="sidebar-list">
-        <div class="sidebar-empty muted">No quiet setups today yet.</div>
-      </div>
     </div>
     <div class="sidebar-section">
       <div class="sidebar-header">
