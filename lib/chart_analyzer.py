@@ -200,6 +200,7 @@ class ChartRead:
 
 # Simple in-memory cache: ticker -> (timestamp, ChartRead)
 _CACHE: dict[str, tuple[float, ChartRead]] = {}
+_LAST_BARS: dict[str, tuple] = {}   # ticker -> (ts, m5 extended bars, daily bars)
 CACHE_TTL_SECONDS = 300  # 5 min
 
 
@@ -224,6 +225,8 @@ def analyze_chart(ticker: str, force_refresh: bool = False) -> Optional[ChartRea
 
     if not m5_bars or not daily_bars:
         return None
+    # 2026-12-02: keep the raw bars for lib/game_plan.py (15m/1H patterns) - no extra API calls
+    _LAST_BARS[ticker] = (now, m5_bars, daily_bars)
 
     spot = m5_bars[-1].c if m5_bars else daily_bars[-1].c
 
@@ -376,9 +379,13 @@ def analyze_chart(ticker: str, force_refresh: bool = False) -> Optional[ChartRea
 
     # PDH / PDL (prior daily bar)
     pdh = pdl = None
-    if len(daily_bars) >= 2:
-        pdh = daily_bars[-2].h
-        pdl = daily_bars[-2].l
+    # 2026-12-02: the last daily bar dated BEFORE today. daily_bars[-2] was only right once
+    # today's bar existed; before the open it pointed at the day before yesterday.
+    _today = m5_bars[-1].t.date()
+    _prior = [b for b in daily_bars if b.t.date() < _today]
+    if _prior:
+        pdh = _prior[-1].h
+        pdl = _prior[-1].l
 
     # Premarket high/low
     pre = _premarket_bars_today(m5_bars)

@@ -1103,6 +1103,18 @@ def api_day_plan():
     return jsonify({"plan": plan, "ts": time.time()})
 
 
+@app.route("/api/game-plan")
+def api_game_plan():
+    """2026-12-02: game plan cards for SPY, QQQ + the scanner's top names
+    (15m pattern + trigger, 1H level event, above/below ladders). Cached 5 min."""
+    from lib.game_plan import build as build_game_plan
+    try:
+        return jsonify(build_game_plan(force=request.args.get("refresh") == "1"))
+    except Exception as e:
+        app.logger.warning("game plan build failed: %s", e)
+        return jsonify({"plans": [], "error": str(e)[:200]})
+
+
 @app.route("/api/trade-now")
 def api_trade_now():
     """Trade Now rail — recent directional fires packaged as actionable

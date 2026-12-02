@@ -4,6 +4,13 @@
 
 <h1>Opportunity Scanner <span class="muted" style="font-size:13px; font-weight:400;">— stable base watchlist + 1-2 daily hot adds · 0-1 DTE GEX focus</span></h1>
 
+<div class="panel gp-panel" style="margin-bottom:14px;">
+  <div class="gp-head" onclick="gpCollapse()"><span>📈 Your game plan</span>
+    <span class="muted" id="gp-meta" style="font-size:11px; font-weight:400;">loading…</span><span id="gp-caret">▴</span></div>
+  <div id="gp-body"><div class="muted" style="padding:8px 0;">Building plans for SPY, QQQ and the top scanner names…</div></div>
+  <div class="muted" style="font-size:10px; margin-top:6px;">Mechanical chart reads (15m pattern, 1H level event, nearest levels). Not a tested edge — every plan is logged so it can be graded.</div>
+</div>
+
 <div class="panel" style="margin-bottom:14px;">
   <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
     <div style="flex:1; min-width:280px;">
@@ -293,9 +300,54 @@
 .sd-col { min-width: 240px; flex: 1; }
 .sd-h { font-size: 11px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; margin-bottom: 6px; }
 .sd-line { padding: 1px 0; }
+
+.gp-head { display:flex; align-items:center; gap:12px; font-size:17px; font-weight:700; cursor:pointer; }
+.gp-head #gp-caret { margin-left:auto; color: var(--muted, #9aa3b5); }
+.gp-card { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.gp-card:last-child { border-bottom: none; }
+.gp-t { font-size: 16px; font-weight: 800; display:flex; gap:10px; align-items:baseline; }
+.gp-t a { color: var(--text); text-decoration: none; }
+.gp-line { font-size: 14px; margin-top: 4px; }
+.gp-big { font-size: 13px; color: var(--muted, #9aa3b5); margin-top: 3px; }
+.gp-lad { font-size: 14px; margin-top: 5px; font-variant-numeric: tabular-nums; }
+.gp-lad .k { color: var(--muted, #9aa3b5); display:inline-block; width: 48px; }
+.gp-lad .up { color: #4ade80; } .gp-lad .dn { color: #fb923c; }
+.gp-lad .arr { color: var(--muted, #9aa3b5); margin: 0 6px; }
+.gp-tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px; letter-spacing: .3px; }
+.gp-tag.bull { background: rgba(34,197,94,.14); color:#4ade80; } .gp-tag.bear { background: rgba(239,68,68,.14); color:#f87171; }
+.gp-tag.mixed { background: rgba(251,191,36,.12); color:#fbbf24; }
 </style>
 
 <script>
+function gpCollapse() {
+  const b = document.getElementById('gp-body'); const open = b.style.display === 'none';
+  b.style.display = open ? '' : 'none'; document.getElementById('gp-caret').textContent = open ? '▴' : '▾';
+}
+function gpEsc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function gpLadder(k, cls, xs) {
+  if (!xs || !xs.length) return '';
+  return '<div class="gp-lad"><span class="k">' + k + '</span>' + xs.map(x =>
+    '<span class="' + cls + '" title="' + gpEsc(x.label) + '">' + x.price.toFixed(2) + '</span>').join('<span class="arr">→</span>') + '</div>';
+}
+async function gpLoad() {
+  try {
+    const d = await (await fetch('/api/game-plan')).json();
+    const body = document.getElementById('gp-body');
+    document.getElementById('gp-meta').textContent = 'as of ' + (d.built_et || '—') + ' · hover a level for its source';
+    if (!d.plans || !d.plans.length) { body.innerHTML = '<div class="muted" style="padding:8px 0;">No plans yet (chart data unavailable). Retrying in a minute.</div>'; return; }
+    body.innerHTML = d.plans.map(p => {
+      const pat = p.pattern, pic = p.picture || {};
+      let tag = '';
+      if (pat && pic.bias && pic.bias !== 'neutral') tag = pat.bias === pic.bias
+        ? '<span class="gp-tag ' + pat.bias + '">15m + 1H agree</span>' : '<span class="gp-tag mixed">15m vs 1H disagree</span>';
+      return '<div class="gp-card"><div class="gp-t"><a href="/ticker/' + p.ticker + '">' + p.ticker + '</a>' +
+        '<span class="muted" style="font-size:12px; font-weight:400;">' + p.spot.toFixed(2) + ' · ' + p.as_of + (p.stale ? ' · stale (chart data refused)' : '') + '</span>' + tag + '</div>' +
+        '<div class="gp-line">' + gpEsc(p.line) + '</div><div class="gp-big">' + gpEsc(p.big) + '</div>' +
+        gpLadder('above', 'up', p.above) + gpLadder('below', 'dn', p.below) + '</div>';
+    }).join('');
+  } catch (e) { document.getElementById('gp-meta').textContent = 'failed to load'; }
+}
+gpLoad(); setInterval(gpLoad, 60000);
 function sdToggle(btn) {
   const row = btn.closest('tr').nextElementSibling;
   if (!row || !row.classList.contains('sd-row')) return;

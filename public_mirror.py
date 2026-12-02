@@ -42,7 +42,7 @@ CORE = [
     "/api/absurd-movers", "/api/feeds", "/api/moc", "/api/swing/status", "/api/premarket/status",
     "/api/ai/usage", "/api/ai/status", "/api/ai/latest/pulse", "/api/swing/trades/count",
     "/api/swing/trades?status=watching", "/api/gex-scan?scope=watchlist", "/api/gex-scan?scope=core",
-    "/api/gex-scan?scope=universe", "/health",
+    "/api/gex-scan?scope=universe", "/api/game-plan", "/health",
 ]
 PER_TICKER = ["/ticker/{t}", "/api/quote/{t}", "/api/gex-flow/{t}", "/api/ai/latest/explain?ticker={t}"]
 SLOW = ["/static/style.css"]
