@@ -1,0 +1,14 @@
+{
+ "asof": "2026-11-30",
+ "source": "ProShares / Direxion fund pages via Strategy Review/MOC_1201/research.md; refresh monthly",
+ "index": "S&P 500",
+ "funds": [
+  {"ticker": "SSO",  "lev": 2,  "aum_usd_m": 6530},
+  {"ticker": "SPXL", "lev": 3,  "aum_usd_m": 5610},
+  {"ticker": "UPRO", "lev": 3,  "aum_usd_m": 4780},
+  {"ticker": "SH",   "lev": -1, "aum_usd_m": 930},
+  {"ticker": "SDS",  "lev": -2, "aum_usd_m": 400},
+  {"ticker": "SPXU", "lev": -3, "aum_usd_m": 310},
+  {"ticker": "SPXS", "lev": -3, "aum_usd_m": 260}
+ ]
+}

@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}MOC — ShanSeeker{% endblock %}
+{% block content %}
+<style>
+  .moc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; }
+  .moc-big { font-size:26px; font-weight:700; }
+  .moc-chip { display:inline-block; padding:1px 7px; border-radius:10px; font-size:10px; font-weight:700; letter-spacing:.3px; }
+  .chip-PASS { background:#17402b; color:#5fe0a0; } .chip-LEAD { background:#3d3414; color:#f0c75e; }
+  .chip-EXPLORATORY { background:#2c2550; color:#b9a7ff; } .chip-NO { background:#262b36; color:#8593a8; }
+  .moc-up { color:#3fbd7f; } .moc-dn { color:#e06a5a; } .moc-warn { color:#f0c75e; }
+  .moc-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .moc-table th { text-align:left; color:#8593a8; font-weight:600; padding:4px 6px; border-bottom:1px solid #2a3142; }
+  .moc-table td { padding:4px 6px; border-bottom:1px solid #1b2130; }
+  .moc-h { font-size:11px; text-transform:uppercase; letter-spacing:.6px; color:#8593a8; margin:0 0 6px; }
+  .moc-row { display:flex; justify-content:space-between; gap:10px; padding:3px 0; font-size:13px; }
+  #moc-paste { width:100%; min-height:54px; background:#141821; color:#cdd; border:1px solid #2a3142; border-radius:4px; padding:6px; font-size:12px; }
+</style>
+
+<div class="journal-header">
+  <h1 style="margin:0;">SPX MOC calculator</h1>
+  <div class="muted journal-subtitle">
+    What is known about the close, with the tested hit rate beside each item. SPX is polled first, every 15 s,
+    from 15:30 to 16:00 ET. Arithmetic and evidence only: no orders, no alerts.
+  </div>
+</div>
+
+<div class="panel">
+  <div style="display:flex; gap:26px; flex-wrap:wrap; align-items:baseline;">
+    <div><div class="moc-h">SPX</div><div class="moc-big" id="m-spx">—</div></div>
+    <div><div class="moc-h">Day move</div><div class="moc-big" id="m-move">—</div></div>
+    <div><div class="moc-h">To the close</div><div class="moc-big" id="m-left">—</div></div>
+    <div style="margin-left:auto; text-align:right;"><div class="moc-h">Feed</div><div id="m-feed" style="font-size:12px;">—</div></div>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="moc-h">Tested reads (direction shown only when a test supports it)</div>
+  <table class="moc-table" id="m-reads"></table>
+  <div class="muted" id="m-sample" style="font-size:11px; margin-top:6px;"></div>
+</div>
+
+<div class="moc-grid">
+  <div class="panel"><div class="moc-h">Published imbalance (15:50 ET)</div><div id="m-imb"></div>
+    <textarea id="moc-paste" placeholder="Paste today's MOC imbalance post here (S&amp;P 500: +614 mln ...)"></textarea>
+    <button class="ai-btn" onclick="saveImb()" style="margin-top:6px;">Save imbalance</button>
+    <span class="muted" id="m-imb-msg" style="font-size:11px;"></span></div>
+  <div class="panel"><div class="moc-h">After the imbalance: 15:50 to 15:52</div><div id="m-jump"></div></div>
+  <div class="panel"><div class="moc-h">Forced flow: S&amp;P leveraged funds</div><div id="m-letf"></div></div>
+  <div class="panel"><div class="moc-h">Gamma, today's expiry (within 1% of spot)</div><div id="m-gex"></div></div>
+  <div class="panel"><div class="moc-h">Days like this</div><div id="m-bucket"></div></div>
+  <div class="panel"><div class="moc-h">Calendar</div><div id="m-cal"></div></div>
+</div>
+
+<div class="panel">
+  <div class="moc-h">Contract arithmetic (at-the-money XSP, expiring today, Robinhood quotes)</div>
+  <table class="moc-table" id="m-opts"></table>
+  <div class="muted" style="font-size:11px; margin-top:6px;">"Needs" = how far SPX must move by the close for the option, bought at the ask, to break even.
+    Compared with a typical last-10-minute move on days like this. Not a recommendation.</div>
+</div>
+
+<div class="panel">
+  <div class="moc-h">Forward log (graded after each close)</div>
+  <table class="moc-table" id="m-log"></table>
+</div>
+
+<script>
+function esc(x){ return String(x==null?'':x).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function num(x,d){ return (x==null||isNaN(x))?'—':Number(x).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}); }
+function sgn(x,d,suf){ if(x==null||isNaN(x)) return '—'; return '<span class="'+(x>0?'moc-up':(x<0?'moc-dn':''))+'">'+(x>0?'+':'')+num(x,d)+(suf||'')+'</span>'; }
+function usd(x){ if(x==null) return '—'; const a=Math.abs(x); return (x>=0?'BUY ':'SELL ')+(a>=1e9?'$'+num(a/1e9,2)+'B':'$'+num(a/1e6,0)+'M'); }
+function row(k,v){ return '<div class="moc-row"><span class="muted">'+esc(k)+'</span><span>'+v+'</span></div>'; }
+function chip(s){ const c={'PASS':'PASS','LEAD':'LEAD','EXPLORATORY':'EXPLORATORY'}[s]||'NO'; return '<span class="moc-chip chip-'+c+'">'+esc(s)+'</span>'; }
+function arrow(d){ return d>0?'<span class="moc-up">▲ up</span>':(d<0?'<span class="moc-dn">▼ down</span>':'<span class="muted">none</span>'); }
+
+async function load(){
+  let d; try{ d = await (await fetch('/api/moc')).json(); }catch(e){ return; }
+  if(d.error){ document.getElementById('m-feed').textContent = 'error: '+d.error; return; }
+  document.getElementById('m-spx').textContent = d.spx? num(d.spx,2):'—';
+  document.getElementById('m-move').innerHTML = d.day_move_bps!=null? sgn(d.day_move_bps/100,2,'%'):'—';
+  const [h,m,s] = d.now_et.split(':').map(Number); const left = 16*3600-(h*3600+m*60+s);
+  document.getElementById('m-left').textContent = (left>0&&left<=23400)? Math.floor(left/60)+'m '+(left%60)+'s' : 'closed';
+  let feed = d.phase==='window'?'<span class="moc-up">LIVE, SPX first</span>':(d.phase==='close'?'recording the close':'<span class="muted">outside 15:30-16:00 ET</span>');
+  feed += '<br><span class="muted">last SPX poll '+esc(d.last_tick_et||'none today')+(d.age_sec!=null?' ('+d.age_sec+' s ago)':'')+', '+d.n_ticks+' today</span>';
+  if(d.sources){ feed += '<br><span class="muted">'+Object.entries(d.sources).map(([k,v])=>esc(k)+': '+esc(v)).join(' · ')+'</span>'; }
+  if(d.phase==='window' && d.age_sec!=null && d.age_sec>60){ feed += '<br><span class="moc-warn">no SPX poll for over a minute: is the collector running?</span>'; }
+  document.getElementById('m-feed').innerHTML = feed;
+
+  const per = x=> x&&x.hit_pct!=null? (num(x.hit_pct,0)+'% <span class="muted">('+(x.mean_bps>0?'+':'')+num(x.mean_bps,1)+' bps, n '+num(x.n,0)+')</span>') : '—';
+  let r = '<tr><th>Rule</th><th>Test</th><th>Right, all years</th><th>First half of sample</th><th>Second half</th><th>Latest year</th><th>Says now</th></tr>';
+  (d.reads||[]).forEach(x=>{ r += '<tr><td>'+esc(x.name)+'</td><td>'+chip(x.status)+'</td><td>'+per(x)+'</td><td>'+per(x.first_half)+'</td><td>'+per(x.second_half)+'</td><td>'+per(x.latest)+'</td><td>'+(x.applies_now? (x.status==='EXPLORATORY'?'<span class="muted">logging, not tested</span>':arrow(x.direction)):'<span class="muted">not yet</span>')+'</td></tr>'; });
+  document.getElementById('m-reads').innerHTML = r;
+  document.getElementById('m-sample').textContent = 'Sample: '+(d.stats_sample||'')+' ('+(d.stats_split||'')+'). Tables built '+(d.stats_asof||'')+'. EXPLORATORY = seen in the data, not predicted in advance: do not treat it as proven.';
+
+  const im = d.imbalance;
+  document.getElementById('m-imb').innerHTML = im? (row('S&P 500', sgn(im.sp500_musd,0,' M'))+row('Nasdaq 100', sgn(im.ndx_musd,0,' M'))+row('Dow 30', sgn(im.dow_musd,0,' M'))+row('Mag 7', sgn(im.mag7_musd,0,' M'))+'<div class="muted" style="font-size:11px;">source: '+esc(im.source)+(im.posted_at?' · '+esc(im.posted_at):'')+'. No tested link from this number to the last 10 minutes yet: it is being logged.</div>')
+    : '<div class="muted" style="font-size:12px;">Not captured today. The free public post is checked from 15:50:20; paste it below if you have it.</div>';
+  const mk = d.marks||{};
+  document.getElementById('m-jump').innerHTML = row('SPX at 15:30', num(mk.p1530,2))+row('SPX at 15:50', num(mk.p1550,2))+row('SPX at 15:52', num(mk.p1552,2))+row('Jump', mk.jump_pts!=null? sgn(mk.jump_pts,2,' pts')+' ('+sgn(mk.jump_bps,1,' bps')+')':'—')+row('Close', num(mk.close,2));
+  const L = d.letf;
+  document.getElementById('m-letf').innerHTML = L? (row('Estimate into the close', '<b>'+usd(L.total_usd)+'</b>')+row('Per 1% SPX move', '$'+num(L.per_1pct_usd/1e6,0)+'M')+'<div class="muted" style="font-size:11px;">Assets x (L² − L) x the day\'s move, fund sizes as of '+esc(L.asof)+'. Always the same direction as the day. Tested as a direction call: no evidence. Read it as size, not direction.</div>') : '<div class="muted">needs the SPX day move</div>';
+  const g = d.gex;
+  document.getElementById('m-gex').innerHTML = g? (row('Net', '<span class="'+(g.sign==='positive'?'moc-up':'moc-dn')+'">'+esc(g.sign)+'</span> ('+num(g.net/1e9,2)+'B)')+row('Biggest strikes', g.top.map(t=>num(t.strike,0)).join(', '))+row('Biggest below / above', num(g.biggest_below,0)+' / '+num(g.biggest_above,0))+'<div class="muted" style="font-size:11px;">Positive = moves tend to be damped and price held near the big strikes; negative = moves can extend. Regime test: see the study.</div>') : '<div class="muted">no SPX map yet today</div>';
+  const b = d.bucket;
+  document.getElementById('m-bucket').innerHTML = b? (row('Day move at 15:30', b.lo<-9000? ('below '+num(b.hi,0)+' bps') : (b.hi>9000? (num(b.lo,0)+' bps or more') : (num(b.lo,0)+' to '+num(b.hi,0)+' bps')))+row('Sessions', num(b.n,0))+row('Last 30 min went with the day', num(b.pct_with_day_last30,0)+'%')+row('Last 10 min went with the day', num(b.pct_with_day_last10,0)+'%')+row('Typical last 30 / last 10', num(b.med_abs_last30_bps,1)+' / '+num(b.med_abs_last10_bps,1)+' bps')+row('Typical last 10 in SPX points', d.typical_last10_pts!=null? num(d.typical_last10_pts,1):'—')) : '<div class="muted">needs the SPX day move</div>';
+  const c = d.calendar||{};
+  document.getElementById('m-cal').innerHTML = ['month_end','quarter_end','first_day_of_month','monthly_expiry','quad_witching'].map(k=>row(k.replace(/_/g,' '), c[k]?'<b class="moc-warn">YES</b>':'no')).join('')+'<div class="muted" style="font-size:11px;">Month-end and expiry rules tested: no evidence (about 90 sessions each).</div>';
+
+  let o = '<tr><th>Contract</th><th>Bid / ask</th><th>Cost</th><th>Break-even SPX</th><th>Needs</th><th>Typical</th><th>Needs vs typical</th></tr>';
+  (d.options||[]).forEach(x=>{ const hard = x.needs_vs_typical!=null && x.needs_vs_typical>1;
+    o += '<tr><td>'+esc(x.root)+' '+num(x.strike,0)+' '+(x.right==='P'?'put':'call')+'</td><td>'+num(x.bid,2)+' / '+num(x.ask,2)+'</td><td>$'+num(x.cost_usd,0)+'</td><td>'+num(x.breakeven_spx,1)+'</td><td>'+num(x.needs_pts,1)+' pts '+(x.right==='P'?'down':'up')+'</td><td>'+num(x.typical_pts,1)+' pts</td><td class="'+(hard?'moc-dn':'moc-up')+'">'+num(x.needs_vs_typical,2)+'x'+(hard?' (more than typical)':'')+'</td></tr>'; });
+  if(!(d.options||[]).length) o += '<tr><td colspan="7" class="muted">No option quotes yet (they are read during 15:30-16:00 ET).</td></tr>';
+  document.getElementById('m-opts').innerHTML = o;
+
+  let l = '<tr><th>Day</th><th>Day move at 15:50</th><th>Imbalance S&P</th><th>Jump 15:50-52</th><th>Last 10 min</th><th>Faded the day?</th><th>Jump continued?</th></tr>';
+  (d.history||[]).forEach(x=>{ l += '<tr><td>'+esc(x.day)+'</td><td>'+sgn(x.day_move_bps_1550!=null?x.day_move_bps_1550/100:null,2,'%')+'</td><td>'+sgn(x.imbalance_sp500_musd,0,' M')+'</td><td>'+sgn(x.jump_pts,1,' pts')+'</td><td>'+sgn(x.last10_pts,1,' pts')+'</td><td>'+(x.faded_day==null?'—':(x.faded_day?'yes':'no'))+'</td><td>'+(x.jump_continued==null?'—':(x.jump_continued?'yes':'no'))+'</td></tr>'; });
+  if(!(d.history||[]).length) l += '<tr><td colspan="7" class="muted">No sessions recorded yet.</td></tr>';
+  document.getElementById('m-log').innerHTML = l;
+}
+async function saveImb(){
+  const t = document.getElementById('moc-paste').value; const msg = document.getElementById('m-imb-msg');
+  try{ const r = await fetch('/api/moc/imbalance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})}); const j = await r.json();
+    msg.textContent = j.ok? 'saved' : (j.error||'not saved'); if(j.ok){ document.getElementById('moc-paste').value=''; load(); } }catch(e){ msg.textContent='not saved'; }
+}
+load(); setInterval(load, 5000);
+</script>
+{% endblock %}

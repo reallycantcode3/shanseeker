@@ -1,0 +1,223 @@
+{
+ "asof": "2026-12-01 16:17",
+ "sample": "S&P futures (ES) 1-minute, 1955 sessions 2018-12-04 to 2026-10-30",
+ "split_note": "halves split at 2023-01-01; latest = from 2026-01-01",
+ "study": "Strategy Review/MOC_1201 (PREREG.md, RESULTS.md)",
+ "rules": [
+  {
+   "id": "H1",
+   "kind": "with_day",
+   "name": "Day's move at 15:30 continues to the close",
+   "status": "NO EVIDENCE",
+   "n": 1949,
+   "mean_bps": 0.62,
+   "t": 0.81,
+   "hit_pct": 49.6,
+   "first_half": {
+    "n": 1007,
+    "mean_bps": 2.4,
+    "t": 1.81,
+    "hit_pct": 52.9
+   },
+   "second_half": {
+    "n": 942,
+    "mean_bps": -1.28,
+    "t": -1.79,
+    "hit_pct": 46.1
+   },
+   "latest": {
+    "n": 209,
+    "mean_bps": -2.02,
+    "t": -1.84,
+    "hit_pct": 41.1
+   },
+   "from": "15:30"
+  },
+  {
+   "id": "H4",
+   "kind": "with_day",
+   "name": "Day's move at 15:50 continues in the last 10 minutes",
+   "status": "NO EVIDENCE",
+   "n": 1947,
+   "mean_bps": 0.17,
+   "t": 0.31,
+   "hit_pct": 49.0,
+   "first_half": {
+    "n": 1007,
+    "mean_bps": 1.04,
+    "t": 1.15,
+    "hit_pct": 51.9
+   },
+   "second_half": {
+    "n": 940,
+    "mean_bps": -0.77,
+    "t": -1.45,
+    "hit_pct": 45.9
+   },
+   "latest": {
+    "n": 208,
+    "mean_bps": -3.14,
+    "t": -3.76,
+    "hit_pct": 35.6
+   },
+   "from": "15:50"
+  },
+  {
+   "id": "H4F",
+   "kind": "against_day",
+   "name": "Last 10 minutes go AGAINST the day's move",
+   "status": "EXPLORATORY",
+   "n": 1947,
+   "mean_bps": -0.17,
+   "t": -0.31,
+   "hit_pct": 49.6,
+   "first_half": {
+    "n": 1007,
+    "mean_bps": -1.04,
+    "t": -1.15,
+    "hit_pct": 46.4
+   },
+   "second_half": {
+    "n": 940,
+    "mean_bps": 0.77,
+    "t": 1.45,
+    "hit_pct": 53.1
+   },
+   "latest": {
+    "n": 208,
+    "mean_bps": 3.14,
+    "t": 3.76,
+    "hit_pct": 63.5
+   },
+   "from": "15:50"
+  },
+  {
+   "id": "H5",
+   "kind": "with_jump",
+   "name": "The 15:50 to 15:52 jump continues to the close",
+   "status": "LEAD",
+   "n": 1328,
+   "mean_bps": 1.42,
+   "t": 2.5,
+   "hit_pct": 50.5,
+   "first_half": {
+    "n": 601,
+    "mean_bps": 2.85,
+    "t": 2.59,
+    "hit_pct": 51.4
+   },
+   "second_half": {
+    "n": 727,
+    "mean_bps": 0.23,
+    "t": 0.47,
+    "hit_pct": 49.7
+   },
+   "latest": {
+    "n": 156,
+    "mean_bps": -0.28,
+    "t": -0.37,
+    "hit_pct": 48.1
+   },
+   "min_bps": 2.0
+  }
+ ],
+ "buckets": [
+  {
+   "lo": -9999,
+   "hi": -150,
+   "n": 133,
+   "mean_last30_bps": 1.7,
+   "mean_last10_bps": 1.73,
+   "pct_with_day_last30": 50.4,
+   "pct_with_day_last10": 49.6,
+   "med_abs_last30_bps": 25.3,
+   "med_abs_last10_bps": 18.1,
+   "p90_abs_last10_bps": 56.1
+  },
+  {
+   "lo": -150,
+   "hi": -75,
+   "n": 181,
+   "mean_last30_bps": 2.77,
+   "mean_last10_bps": 3.76,
+   "pct_with_day_last30": 45.3,
+   "pct_with_day_last10": 42.5,
+   "med_abs_last30_bps": 17.1,
+   "med_abs_last10_bps": 11.0,
+   "p90_abs_last10_bps": 30.7
+  },
+  {
+   "lo": -75,
+   "hi": -30,
+   "n": 267,
+   "mean_last30_bps": -1.43,
+   "mean_last10_bps": -1.19,
+   "pct_with_day_last30": 49.1,
+   "pct_with_day_last10": 49.4,
+   "med_abs_last30_bps": 13.6,
+   "med_abs_last10_bps": 10.9,
+   "p90_abs_last10_bps": 32.4
+  },
+  {
+   "lo": -30,
+   "hi": 0,
+   "n": 311,
+   "mean_last30_bps": -2.67,
+   "mean_last10_bps": -0.67,
+   "pct_with_day_last30": 52.7,
+   "pct_with_day_last10": 50.2,
+   "med_abs_last30_bps": 10.0,
+   "med_abs_last10_bps": 8.0,
+   "p90_abs_last10_bps": 26.2
+  },
+  {
+   "lo": 0,
+   "hi": 30,
+   "n": 327,
+   "mean_last30_bps": -0.25,
+   "mean_last10_bps": 0.81,
+   "pct_with_day_last30": 51.1,
+   "pct_with_day_last10": 54.7,
+   "med_abs_last30_bps": 10.5,
+   "med_abs_last10_bps": 7.6,
+   "p90_abs_last10_bps": 20.3
+  },
+  {
+   "lo": 30,
+   "hi": 75,
+   "n": 336,
+   "mean_last30_bps": 0.81,
+   "mean_last10_bps": 0.96,
+   "pct_with_day_last30": 50.6,
+   "pct_with_day_last10": 51.2,
+   "med_abs_last30_bps": 9.6,
+   "med_abs_last10_bps": 7.9,
+   "p90_abs_last10_bps": 22.7
+  },
+  {
+   "lo": 75,
+   "hi": 150,
+   "n": 273,
+   "mean_last30_bps": -0.9,
+   "mean_last10_bps": -1.55,
+   "pct_with_day_last30": 47.6,
+   "pct_with_day_last10": 40.7,
+   "med_abs_last30_bps": 12.5,
+   "med_abs_last10_bps": 8.1,
+   "p90_abs_last10_bps": 27.4
+  },
+  {
+   "lo": 150,
+   "hi": 9999,
+   "n": 127,
+   "mean_last30_bps": 5.94,
+   "mean_last10_bps": 2.9,
+   "pct_with_day_last30": 44.1,
+   "pct_with_day_last10": 48.0,
+   "med_abs_last30_bps": 18.5,
+   "med_abs_last10_bps": 14.4,
+   "p90_abs_last10_bps": 49.5
+  }
+ ],
+ "money_note": "2026 SPXW 0DTE test: buying with the day's move lost (-$128 at 15:30, -$80 at 15:50 per contract); buying with the 15:52 jump +$17, not significant."
+}
