@@ -765,6 +765,11 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                                 wall_compositions=wall_comps,
                                 per_exp_deltas=per_exp_deltas_list,
                                 chart_read=chart_read)
+        try:   # 2026-12-01: sanitized levels for the login-only public site
+            from lib.public_export import record_levels
+            record_levels(ticker, analysis, chart_read)
+        except Exception:
+            pass
     except Exception as e:
         log.warning("    setup detection failed for %s: %s", ticker, e)
         return 0, 0
@@ -1554,7 +1559,7 @@ def main(market_hours_only: bool = True):
     last_swing_grade_date = None   # nightly swing-outcome grading, once/day
     while _running:
         cycle += 1
-        _moc.maybe_poll(client)   # records the SPX close once (16:00:45-16:15 ET) even when the cycle is idle
+        _moc.maybe_poll(client)   # records the SPX close once (16:05-16:20 ET) even when the cycle is idle
         # 8x5 polling per Shan 2026-06-04: when outside RTH, suspend the cycle
         # entirely. Saves Bullflow API budget for the 32.5 market hours/week we
         # actually care about. Lightweight check every 5 min until market opens.
