@@ -26,7 +26,7 @@
   <nav class="topnav">
     {# Primary nav — what you trade off of, every day. #}
     <a href="{{ url_for('today_page') }}" class="{% if request.endpoint == 'today_page' %}active{% endif %}">★ Today</a>
-    <a href="{{ url_for('premarket_page') }}" class="{% if request.endpoint == 'premarket_page' %}active{% endif %}">Premarket</a>
+    <a href="{{ url_for('premarket_page') }}" class="{% if request.endpoint == 'premarket_page' %}active{% endif %}">Opportunity Scanner</a>
     <a href="{{ url_for('paper_page') }}" class="{% if request.endpoint == 'paper_page' %}active{% endif %}">Paper</a>
     <a href="{{ url_for('performance_page') }}" class="{% if request.endpoint == 'performance_page' %}active{% endif %}">Performance</a>
     <a href="{{ url_for('swing_page') }}" class="{% if request.endpoint == 'swing_page' %}active{% endif %}">Swing</a>

@@ -172,12 +172,12 @@
         <td>{{ b.setup.replace('_',' ') }}</td>
         <td>{% if b.direction == 'bullish' %}<span class="bull">▲</span>{% else %}<span class="bear">▼</span>{% endif %} {{ b.direction }}</td>
         <td class="mono">{{ b.n }}</td>
-        <td class="mono">{{ "%.0f"|format(b.hit_rate * 100) }}%</td>
+        <td class="mono">{% if b.hit_rate is not none %}{{ "%.0f"|format(b.hit_rate * 100) }}%{% else %}—{% endif %}</td>
         <td class="mono">{{ b.hit_stop_n }}</td>
         <td class="mono">{{ b.expired_n }}</td>
-        <td class="mono bull">{{ "%+.2f"|format(b.avg_mfe) }}%</td>
-        <td class="mono bear">{{ "%+.2f"|format(b.avg_mae) }}%</td>
-        <td class="mono"><strong>{{ "%.2f"|format(b.edge_ratio) }}</strong></td>
+        <td class="mono bull">{% if b.avg_mfe is not none %}{{ "%+.2f"|format(b.avg_mfe) }}%{% else %}—{% endif %}</td>
+        <td class="mono bear">{% if b.avg_mae is not none %}{{ "%+.2f"|format(b.avg_mae) }}%{% else %}—{% endif %}</td>
+        <td class="mono"><strong>{% if b.edge_ratio is not none %}{{ "%.2f"|format(b.edge_ratio) }}{% else %}—{% endif %}</strong></td>
         <td><span class="edge-grade-pill grade-{{ grade }}">{{ grade }}</span></td>
       </tr>
     {% endfor %}
