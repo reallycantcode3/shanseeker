@@ -74,6 +74,7 @@ SCORE_MAX = W_TREND + W_SETUP + W_MULTIDAY_FLOW + W_REL_STRENGTH + W_IV_CHEAPNES
 
 # Phase 1 → Phase 2 cutoff
 PHASE2_CANDIDATES = 30
+PHASE1_WORKERS = 4      # 2026-12-01: parallel daily-chart fetches
 PHASE2_SPACING_S = 2.0   # 2026-12-01: was 5.5 (trial-key limit)
 FINAL_PICKS = 15
 
@@ -470,21 +471,32 @@ def _phase1_scan(universe: list[str], since_unix: float,
                   cache: DailyChartCache, spy_chart: DailyChart,
                   progress_cb=None) -> list[SwingSignals]:
     """Cheap signals: daily chart + RS + multi-day flow + setup detection (no GEX)."""
-    results: list[SwingSignals] = []
+    # 2026-12-01: 4 tickers at a time (was one by one). The per-scan chart
+    # cache is keyed by ticker, so workers never write the same entry.
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
     total = len(universe)
-    for i, ticker in enumerate(universe):
+    done = [0]
+    lock = threading.Lock()
+
+    def _tick(ticker):
+        with lock:
+            done[0] += 1
+            n = done[0]
+        if progress_cb:
+            try:
+                progress_cb("phase1", n, total, ticker)
+            except Exception:
+                pass
+
+    def _one(ticker: str) -> SwingSignals:
         sig = SwingSignals(ticker=ticker.upper(), sector=sector_for(ticker))
         try:
             dc = cache.get_chart(ticker)
             if dc.error:
                 sig.error = dc.error
-                results.append(sig)
-                if progress_cb:
-                    try:
-                        progress_cb("phase1", i + 1, total, ticker)
-                    except Exception:
-                        pass
-                continue
+                _tick(ticker)
+                return sig
 
             # Stash chart summary
             sig.close = dc.close
@@ -570,12 +582,11 @@ def _phase1_scan(universe: list[str], since_unix: float,
             )
         except Exception as e:
             sig.error = str(e)
-        results.append(sig)
-        if progress_cb:
-            try:
-                progress_cb("phase1", i + 1, total, ticker)
-            except Exception:
-                pass
+        _tick(ticker)
+        return sig
+
+    with ThreadPoolExecutor(max_workers=PHASE1_WORKERS) as ex:
+        results: list[SwingSignals] = list(ex.map(_one, universe))
     return results
 
 
