@@ -11,7 +11,7 @@ Arithmetic and evidence only: no orders, no alerts, no recommendation.
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import date, datetime
 
 from . import moc as M
 
@@ -66,9 +66,9 @@ def tick_near(ticks: list[dict], hh: int, mm: int, within: int = 25) -> dict | N
     return best
 
 
-def final_tick(ticks: list[dict]) -> dict | None:
-    """Last window poll at or after 15:59:00 with an SPX price and options."""
-    lo = FINAL_FROM[0] * 3600 + FINAL_FROM[1] * 60 + FINAL_FROM[2]
+def final_tick(ticks: list[dict], shift_h: int = 0) -> dict | None:
+    """Last window poll at or after 15:59:00 with an SPX price and options (12:59 on a 13:00 close: shift_h 3)."""
+    lo = (FINAL_FROM[0] - shift_h) * 3600 + FINAL_FROM[1] * 60 + FINAL_FROM[2]
     c = [t for t in ticks if t.get("phase") == "window" and t.get("spx") and _sec(t["et"]) >= lo and t.get("options")]
     return c[-1] if c else None
 
@@ -108,11 +108,12 @@ def day_calls(day: str, ticks: list[dict] | None = None, imb: dict | None = None
     Returns {"marks", "close", "calls": {id: {call, base, base_et, status, right, pts}}, "opt1550", "optfinal"}."""
     ticks = M.ticks_for(day) if ticks is None else ticks
     imb = M.imbalance_for(day) if imb is None else imb
-    mk = M.marks(ticks)
+    mk = M.marks(ticks, day)
     close = mk.get("close")
     pc = next((t["prior_close"] for t in ticks if t.get("prior_close")), None)
-    t50, t52 = tick_near(ticks, 15, 50), tick_near(ticks, 15, 52)
-    o50, ofin = opt_read(t50), opt_read(final_tick(ticks))
+    sh = M.half_shift(date.fromisoformat(day))             # 3 on a 13:00 close: 15:50 reads as 12:50
+    t50, t52 = tick_near(ticks, 15 - sh, 50), tick_near(ticks, 15 - sh, 52)
+    o50, ofin = opt_read(t50), opt_read(final_tick(ticks, sh))
     p50, p52 = mk.get("p1550"), mk.get("p1552")
     calls: dict = {}
 
