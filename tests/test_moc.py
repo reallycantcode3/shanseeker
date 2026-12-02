@@ -91,7 +91,10 @@ class TestMath(Base):
     def test_letf_matches_research(self):
         funds = moc.load_table("moc_letf.json")["funds"]
         f = moc.letf_flow(1.0, funds)
-        self.assertAlmostEqual(f["total_usd"] / 1e6, 866.0, delta=10.0)          # research.md: about $0.87B per 1%
+        want = sum(x["aum_usd_m"] * 1e6 * (x["lev"] ** 2 - x["lev"]) * 0.01 for x in funds)
+        self.assertAlmostEqual(f["total_usd"], want, delta=1.0)                  # assets x (L^2 - L) x move
+        self.assertTrue(600.0 < f["total_usd"] / 1e6 < 1300.0)                    # research.md 11-30: about $0.87B per 1%;
+                                                                                 # refresh_letf.py updates the sizes daily
         self.assertAlmostEqual(f["per_1pct_usd"], f["total_usd"], delta=1.0)
         down = moc.letf_flow(-2.0, funds)
         self.assertLess(down["total_usd"], 0)                                    # long AND inverse funds sell on a down day
