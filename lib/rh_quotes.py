@@ -142,6 +142,38 @@ def option_quote(symbol: str) -> dict | None:
     return None
 
 
+def option_quotes(symbols: list[str]) -> dict[str, dict]:
+    """2026-12-02: live bid/ask/mid for several OCC contracts in one market-data call
+    (instrument URLs are cached after the first lookup). Missing symbols are left out."""
+    urls: dict[str, str] = {}
+    for sym in symbols:
+        p = parse_occ(sym)
+        if not p:
+            continue
+        t, exp, right, strike = p
+        try:
+            if sym not in _inst_cache:
+                page = _get("options/instruments/", {
+                    "chain_symbol": t, "expiration_dates": exp.isoformat(),
+                    "type": "call" if right == "C" else "put",
+                    "strike_price": "%.4f" % strike, "state": "active"})
+                _inst_cache[sym] = next((x.get("url") for x in page.get("results") or []
+                                         if abs(float(x["strike_price"]) - strike) < 1e-6), None)
+            if _inst_cache[sym]:
+                urls[sym] = _inst_cache[sym]
+        except RHUnavailable:
+            return {}
+        except Exception as e:
+            log.debug("rh instrument %s failed: %s", sym, e)
+    if not urls:
+        return {}
+    try:
+        md = _md(list(urls.values()))
+    except RHUnavailable:
+        return {}
+    return {sym: md[u] for sym, u in urls.items() if u in md and (md[u].get("bid") or md[u].get("ask"))}
+
+
 def pick_by_delta(ticker: str, expiry: date, is_call: bool, spot: float,
                   target: float = 0.40, lo: float = 0.30, hi: float = 0.55,
                   window_pct: float = 6.0) -> dict | None:

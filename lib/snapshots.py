@@ -528,6 +528,10 @@ def _migrate_alerts_log(conn: sqlite3.Connection) -> None:
         ("gex_sign_at_fire", "TEXT"),          # 'pos' | 'neg' | 'neutral' | 'na'
         ("vanna_posture_at_fire", "TEXT"),     # 'long_vanna' | 'short_vanna' | 'na'
         ("vanna_net_vex_at_fire", "REAL"),     # raw net_vex_0_7 for forensic recompute
+        # --- 2026-12-02: context + honest option tracking ---
+        ("context_json", "TEXT"),              # lib/signal_context.py snapshot at fire
+        ("option_premium_at_result", "REAL"),  # option bid when the plan hit T1 / stop
+        ("option_peak_at", "REAL"),            # epoch when option_premium_peak was set
         # --- SESSION-CAPPED (horizon-true) P&L (added 2026-06-10) ---
         # The headline MFE/MAE track up to 8h for 0DTE and across overnight
         # gaps — 67% of measured 0DTE peaks arrived AFTER the option expired.
@@ -923,6 +927,26 @@ def stamp_alert_contract(alert_id: int, contract: dict | None) -> None:
                   (json.dumps(contract or {}), alert_id))
 
 
+def stamp_alert_context(alert_id: int, ctx: dict | None) -> None:
+    """2026-12-02: store the fire-time context (lib/signal_context.py)."""
+    if not alert_id:
+        return
+    with connect() as c:
+        c.execute("UPDATE alerts_log SET context_json=? WHERE id=?", (json.dumps(ctx or {}), alert_id))
+
+
+def stamp_option_at_result(ticker: str, within_s: float = 900) -> int:
+    """2026-12-02: when a plan just resolved (T1 / stop / close), keep the option price
+    sampled in the same cycle as its exit value. Runs after update_plan_outcomes."""
+    with connect() as c:
+        cur = c.execute(
+            """UPDATE alerts_log SET option_premium_at_result = option_premium_current
+               WHERE ticker=? AND plan_result IN ('t1','stop','close') AND option_premium_at_result IS NULL
+                 AND option_premium_current IS NOT NULL AND plan_result_at >= ?""",
+            (ticker.upper(), time.time() - within_s))
+        return cur.rowcount or 0
+
+
 def stamp_option_premium_at_fire(alert_id: int, *,
                                    option_symbol: str, premium: float,
                                    source: str, strike: float, is_call: bool,
@@ -977,14 +1001,16 @@ def update_option_premium_tracking(alert_id: int, current_premium: float) -> Non
             return
         new_peak = max(row["option_premium_peak"] or current_premium, current_premium)
         new_trough = min(row["option_premium_trough"] or current_premium, current_premium)
+        peak_moved = new_peak > (row["option_premium_peak"] or 0)
         c.execute(
             """UPDATE alerts_log SET
                  option_premium_current = ?,
                  option_premium_peak = ?,
                  option_premium_trough = ?,
-                 option_premium_last_checked = ?
+                 option_premium_last_checked = ?,
+                 option_peak_at = CASE WHEN ? THEN ? ELSE option_peak_at END
                WHERE id = ?""",
-            (current_premium, new_peak, new_trough, now, alert_id),
+            (current_premium, new_peak, new_trough, now, 1 if peak_moved else 0, now, alert_id),
         )
 
 

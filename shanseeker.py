@@ -697,6 +697,62 @@ def _fire_time_block(horizon: str | None) -> str | None:
     return None
 
 
+OPTION_REFRESH_S = 45        # re-price each tracked option at most this often
+OPTION_REFRESH_MAX = 15      # per ticker per cycle (one batched Robinhood call)
+
+
+def _refresh_option_premiums(ticker: str, spot: float, client=None) -> None:
+    """2026-12-02: re-price the option of every signal still being tracked on this
+    ticker. Tracked = status pending OR plan still open, fired in the last 20 h.
+    Robinhood live BID first (what the contract could be sold for; the fire price is
+    the RH ask, so peak % is a true round trip); yfinance only for what RH misses
+    (max 2 per cycle). Before 12-02: yfinance only (~15 min delayed), pending only,
+    5 per cycle, and run AFTER resolution - quick T1s were never re-priced."""
+    try:
+        from lib.snapshots import connect as _conn, update_option_premium_tracking
+        with _conn() as cc:
+            rows = cc.execute(
+                """SELECT id, option_symbol_at_fire FROM alerts_log
+                   WHERE ticker = ? AND option_symbol_at_fire IS NOT NULL
+                     AND fired_at >= ? AND (status = 'pending' OR plan_result = 'open')
+                     AND (option_premium_last_checked IS NULL OR option_premium_last_checked < ?)
+                   ORDER BY option_premium_last_checked ASC NULLS FIRST LIMIT ?""",
+                (ticker.upper(), time.time() - 20 * 3600, time.time() - OPTION_REFRESH_S,
+                 OPTION_REFRESH_MAX)).fetchall()
+        if not rows:
+            return
+        syms = sorted({r["option_symbol_at_fire"] for r in rows})
+        quotes = {}
+        try:
+            from lib.rh_quotes import option_quotes
+            quotes = option_quotes(syms)
+        except Exception as e:
+            log.debug("    RH option quotes failed for %s: %s", ticker, e)
+        yf_left = 2
+        for r in rows:
+            q = quotes.get(r["option_symbol_at_fire"])
+            px = (q.get("bid") or q.get("mid")) if q else None
+            if not px and yf_left > 0:
+                yf_left -= 1
+                from lib.option_symbol import current_option_premium_with_source
+                px, _src = current_option_premium_with_source(
+                    client, r["option_symbol_at_fire"], spot_for_fallback=spot, iv_for_fallback=0.30)
+            if px and px > 0:
+                update_option_premium_tracking(r["id"], px)
+    except Exception as e:
+        log.debug("    option premium tracking failed for %s: %s", ticker, e)
+
+
+def _stamp_context(sid, ticker, direction, spot, chart_read, analysis) -> None:
+    """2026-12-02: record the fire-time context (lib/signal_context.py) for grading."""
+    try:
+        from lib.signal_context import build_context
+        from lib.snapshots import stamp_alert_context
+        stamp_alert_context(int(sid), build_context(ticker, direction, spot, chart_read, analysis))
+    except Exception as e:
+        log.debug("    context stamp failed for #%s: %s", sid, e)
+
+
 def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                     client=None) -> tuple[int, int]:
     """After saving a snapshot, run analyzer + log new high-conf setups + update P&L.
@@ -924,6 +980,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                                  visibility=s.visibility, signal_tag=s.signal_tag)
             except Exception as _e:
                 log.warning("    plan stamp failed for #%s: %s", sid, _e)
+            _stamp_context(sid, ticker, s.direction, s.spot_price, chart_read, analysis)
             # Link the candidate row that's been "watching" this setup to its
             # final fired alert. Lets us reconstruct: how long was this watched,
             # how did conf evolve, did the alert fire suddenly or after climbing.
@@ -1188,6 +1245,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                                              visibility=_disp_vis, signal_tag=_disp_tag)
                         except Exception as _e:
                             log.debug("    disp plan stamp failed: %s", _e)
+                        _stamp_context(sid, ticker, ev.direction, ev.spot, chart_read, analysis)
                         new_logged += 1
                         log.info("    INTRADAY DISP TRIGGERED %s [%s %s] conf=%d (raw=%d) "
                                  "entry=$%.2f stop=$%.2f T1=$%.2f -> alert id=%d %s",
@@ -1300,48 +1358,24 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
     # candidates the detectors no longer saw, at their stored (possibly
     # months-old) spot. A setup fires only from this cycle's live detection.
 
+    # 2026-12-02: price the options FIRST, so the cycle that resolves a plan has a
+    # same-moment option price (before, resolution stopped tracking unsampled).
+    _refresh_option_premiums(ticker, snap.spot_price, client)
+
     # Update P&L for all pending alerts on this ticker with latest spot
     try:
         updated = update_pending_alerts(ticker, snap.spot_price)
         try:   # 2026-12-01: plan outcome tracking (T1 vs stop first, R multiples)
-            from lib.snapshots import update_plan_outcomes
+            from lib.snapshots import update_plan_outcomes, stamp_option_at_result
             update_plan_outcomes(ticker, snap.spot_price)
+            stamp_option_at_result(ticker)
         except Exception as _e:
             log.debug("    plan outcome update failed for %s: %s", ticker, _e)
     except Exception as e:
         log.warning("    P&L update failed for %s: %s", ticker, e)
         updated = 0
 
-    # OPTION-PREMIUM EXCURSION UPDATE (added 2026-06-04): for every pending
-    # alert with an option_symbol_at_fire, refresh the current premium and
-    # update peak/trough columns. Gives /edge true option-dollar MFE/MAE.
-    # Throttled — only re-query premiums for alerts last checked >60s ago, and
-    # cap at 5 alerts per cycle to respect the 25/min Bullflow+yfinance budget.
-    try:
-        from lib.snapshots import connect as _conn
-        from lib.option_symbol import current_option_premium_with_source
-        from lib.snapshots import update_option_premium_tracking
-        with _conn() as cc:
-            stale_alerts = cc.execute(
-                """SELECT id, option_symbol_at_fire
-                   FROM alerts_log
-                   WHERE ticker = ? AND status = 'pending'
-                   AND option_symbol_at_fire IS NOT NULL
-                   AND (option_premium_last_checked IS NULL
-                        OR option_premium_last_checked < ?)
-                   ORDER BY option_premium_last_checked ASC NULLS FIRST
-                   LIMIT 5""",
-                (ticker.upper(), time.time() - 60),
-            ).fetchall()
-        for r in stale_alerts:
-            p, _src = current_option_premium_with_source(
-                client, r["option_symbol_at_fire"],
-                spot_for_fallback=snap.spot_price, iv_for_fallback=0.30,
-            )
-            if p and p > 0:
-                update_option_premium_tracking(r["id"], p)
-    except Exception as e:
-        log.debug("    option premium tracking failed for %s: %s", ticker, e)
+    # (option-premium refresh moved above the P&L update on 2026-12-02: _refresh_option_premiums)
 
     # Lifecycle recompute: detect state transitions (active -> invalidated, etc.)
     # and push Discord notifications for the important ones.

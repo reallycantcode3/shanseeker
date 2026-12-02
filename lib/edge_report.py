@@ -394,6 +394,9 @@ def build_edge_report() -> dict:
 
 # ---------- Signal performance (2026-12-01): plan-era signals, shown vs quiet ----------
 
+OPTION_TRACKING_FIXED_TS = 1796274000.0   # 2026-12-03 00:00 ET: RH-bid option tracking live from this session
+
+
 def signal_performance(days: int = 60) -> dict:
     """Group plan-era signals (those with a plan) and score them on the plan
     (T1 before stop, R multiples) and on the option (+20% peak).
@@ -429,13 +432,44 @@ def signal_performance(days: int = 60) -> dict:
         lab = (pl.get("deflection_label") or "none").split(" +")[0]
         r["_level"] = lab.split(" $")[0]
         p0, pk = r.get("option_premium_at_fire"), r.get("option_premium_peak")
-        r["_opt_peak"] = ((pk / p0 - 1) * 100) if (p0 and pk) else None
+        # 2026-12-02: option tracking before 12-03 was Yahoo-delayed and stopped at the target,
+        # so option figures count only signals from 12-03 on (RH bid tracking + exit price).
+        good_opt = r["fired_at"] >= OPTION_TRACKING_FIXED_TS
+        r["_opt_peak"] = ((pk / p0 - 1) * 100) if (p0 and pk and good_opt) else None
+        px = r.get("option_premium_at_result")
+        r["_opt_exit"] = ((px / p0 - 1) * 100) if (p0 and px and good_opt) else None
+        try:
+            cx = _json.loads(r.get("context_json") or "{}")
+        except Exception:
+            cx = {}
+        def yn(v, yes, no):
+            return "—" if v is None else (yes if v else no)
+        r["_c_vwap"] = yn(cx.get("with_vwap"), "with VWAP side", "against VWAP side")
+        r["_c_spy"] = yn(cx.get("spy_aligned"), "SPY same side", "SPY against")
+        r["_c_trend"] = ("daily trend sideways" if cx.get("trend") == "sideways" else
+                         yn(cx.get("with_trend"), "with daily trend", "against daily trend"))
+        r["_c_king"] = yn(cx.get("toward_king"), "toward King", "away from King")
+        r["_c_gamma"] = cx.get("gamma_regime") or "—"
+        au = cx.get("adr_used_pct")
+        r["_c_adr_used"] = "—" if au is None else ("<50% of ADR" if au < 50 else "50-100% of ADR" if au <= 100 else ">100% of ADR")
+        r["_c_scan"] = ("scanner hot add" if cx.get("scan_pick") else
+                        "scanner top 30" if (cx.get("scan_rank") or 99) <= 30 else
+                        "not ranked" if "scan_pick" in cx else "—")
+        r["_c_gp"] = ("no 15m pattern" if "gp_pattern" not in cx and cx else
+                      yn(cx.get("gp_agrees"), "15m pattern agrees", "15m pattern against"))
+        lean = cx.get("oi_lean")
+        r["_c_oi"] = ("—" if not lean else "OI mixed" if lean == "mixed" else
+                      ("OI adds with trade" if (lean == "calls") == (r["direction"] == "bullish") else "OI adds against"))
+        r["_c_rsi"] = cx.get("rsi_state") or "—"
+        r["_c_vol"] = cx.get("volume_state") or "—"
+        r["_c_pd"] = cx.get("pd_zone") or "—"
 
     def summarize(items):
         res = [x for x in items if x["plan_result"] != "open"]
         rs = [x["plan_r_close"] for x in res if x.get("plan_r_close") is not None]
         best = [x["plan_r_max"] for x in items if x.get("plan_r_max") is not None]
         opt = [x["_opt_peak"] for x in items if x["_opt_peak"] is not None]
+        ex = [x["_opt_exit"] for x in items if x["_opt_exit"] is not None]
         n = len(items)
         return {
             "n": n, "days": len({x["_day"] for x in items}), "resolved": len(res),
@@ -447,6 +481,8 @@ def signal_performance(days: int = 60) -> dict:
             "opt_n": len(opt),
             "opt_win_pct": (100 * sum(o >= 20 for o in opt) / len(opt)) if opt else None,
             "opt_avg_peak": (sum(opt) / len(opt)) if opt else None,
+            "opt_avg_exit": (sum(ex) / len(ex)) if ex else None,
+            "opt_exit_n": len(ex),
         }
 
     groups = {}
@@ -454,7 +490,14 @@ def signal_performance(days: int = 60) -> dict:
                        ("Setup", "setup_type"), ("Checklist votes", "_votes"),
                        ("ADR clean close", "_adr"),
                        ("Plan gate (R:R)", "plan_gate"), ("Deflection level", "_level"),
-                       ("Time of day (ET)", "_time")):
+                       ("Time of day (ET)", "_time"),
+                       # 2026-12-02: fire-time context (context_json), from 12-02 PM on
+                       ("VWAP side vs trade", "_c_vwap"), ("SPY vs trade", "_c_spy"),
+                       ("Daily trend vs trade", "_c_trend"), ("King direction", "_c_king"),
+                       ("Gamma regime", "_c_gamma"), ("ADR used at fire", "_c_adr_used"),
+                       ("Opportunity Scanner", "_c_scan"), ("Game plan 15m pattern", "_c_gp"),
+                       ("George OI lean", "_c_oi"), ("RSI state", "_c_rsi"), ("Volume", "_c_vol"),
+                       ("Prior-day zone", "_c_pd")):
         buckets = {}
         for r in rows:
             buckets.setdefault(r.get(key) or "—", []).append(r)
