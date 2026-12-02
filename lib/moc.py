@@ -71,12 +71,23 @@ def _now(now: datetime | None = None) -> datetime:
     return now.astimezone(ET) if now is not None else datetime.now(ET)
 
 
+def half_shift(d) -> int:
+    """Hours to add to the clock so a 13:00-close session uses the same 15:30/15:50/16:00 marks (0 on full days)."""
+    return 3 if session_type(d) == "half" else 0
+
+
+def _clock(n: datetime) -> tuple:
+    """(h, m, s) on the full-day clock: on a 13:00 close, 12:30 reads as 15:30."""
+    return (n.hour + half_shift(n.date()), n.minute, n.second)
+
+
 def phase(now: datetime | None = None) -> str:
-    """'window' 15:30-16:00 ET on weekdays, 'close' 16:05-16:20, else 'off'. No holiday calendar."""
+    """'window' 15:30-16:00 ET, 'close' 16:05-16:20, else 'off'. Holidays are off; on a 13:00 close the same
+    phases run three hours earlier (12:30-13:00, 13:05-13:20)."""
     n = _now(now)
-    if n.weekday() >= 5:
+    if session_type(n.date()) == "closed":
         return "off"
-    t = (n.hour, n.minute, n.second)
+    t = _clock(n)
     if (*WINDOW_START, 0) <= t < (*WINDOW_END, 0):
         return "window"
     if CLOSE_FROM <= t < CLOSE_UNTIL:
@@ -204,9 +215,12 @@ def find_imbalance(page_html: str, day: str) -> dict | None:
     return best
 
 
-def marks(ticks: list[dict]) -> dict:
-    """Reference prices from the day's ticks: the tick nearest each clock time (within 25 s), jump, close."""
+def marks(ticks: list[dict], day: str | None = None) -> dict:
+    """Reference prices from the day's ticks: the tick nearest each clock time (within 25 s), jump, close.
+    With `day` on a 13:00 close, 15:30/15:50/15:52 mean 12:30/12:50/12:52."""
+    sh = half_shift(date.fromisoformat(day)) if day else 0
     def near(hh, mm):
+        hh -= sh
         best, gap = None, 26.0
         for t in ticks:
             h, m, s = (int(x) for x in t["et"].split(":"))
@@ -293,7 +307,7 @@ def history(limit: int = 30) -> list[dict]:
     out = []
     for d in days:
         tk = ticks_for(d)
-        m = marks(tk)
+        m = marks(tk, d)
         pc = next((t["prior_close"] for t in tk if t.get("prior_close")), None)
         imb = imbalance_for(d)
         row = {"day": d, **m, "prior_close": pc, "imbalance_sp500_musd": imb["sp500_musd"] if imb else None}
@@ -392,7 +406,7 @@ def maybe_poll(client, now: datetime | None = None) -> bool:
         if ph == "off":
             return False
         day, did = n.strftime("%Y-%m-%d"), False
-        t = (n.hour, n.minute, n.second)
+        t = _clock(n)
         if IMB_FROM <= t < IMB_UNTIL and time.time() - _last_imb_try >= IMB_RETRY_SEC:
             _last_imb_try = time.time()
             try:
@@ -427,7 +441,7 @@ def state(now: datetime | None = None, day: str | None = None) -> dict:
     stats, letf = load_table("moc_stats.json"), load_table("moc_letf.json")
     tk = ticks_for(day)
     last = tk[-1] if tk else None
-    m = marks(tk)
+    m = marks(tk, day)
     pc = next((t["prior_close"] for t in reversed(tk) if t.get("prior_close")), None)
     spx = last["spx"] if last else None
     move_bps = round((spx - pc) / pc * 1e4, 1) if spx and pc else None

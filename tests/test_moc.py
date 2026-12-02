@@ -300,5 +300,22 @@ class TestPageExtras(unittest.TestCase):
         self.assertEqual(e["fade_forward"]["from"], moc.FADE_FROM)
 
 
+class TestHalfDay(unittest.TestCase):
+    def test_phase_shifts_three_hours_on_a_13_00_close(self):
+        et = moc.ET
+        self.assertEqual(moc.phase(datetime(2026, 12, 24, 12, 35, tzinfo=et)), "window")
+        self.assertEqual(moc.phase(datetime(2026, 12, 24, 15, 35, tzinfo=et)), "off")
+        self.assertEqual(moc.phase(datetime(2026, 12, 24, 13, 10, tzinfo=et)), "close")
+        self.assertEqual(moc.phase(datetime(2026, 12, 25, 15, 35, tzinfo=et)), "off")      # holiday
+        self.assertEqual(moc.phase(datetime(2026, 12, 23, 15, 35, tzinfo=et)), "window")   # full day unchanged
+
+    def test_marks_follow_the_half_day_clock(self):
+        tk = [{"et": "12:30:00", "phase": "window", "spx": 100.0}, {"et": "12:50:00", "phase": "window", "spx": 101.0},
+              {"et": "12:52:00", "phase": "window", "spx": 102.0}]
+        m = moc.marks(tk, "2026-12-24")
+        self.assertEqual((m["p1530"], m["p1550"], m["p1552"]), (100.0, 101.0, 102.0))
+        self.assertIsNone(moc.marks(tk)["p1550"])                                         # no day: full-day clock
+
+
 if __name__ == "__main__":
     unittest.main()
