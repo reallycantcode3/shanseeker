@@ -35,7 +35,7 @@ log = logging.getLogger("public_mirror")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 CORE = [
-    "/", "/today", "/moc", "/performance", "/paper", "/premarket", "/swing", "/scan",
+    "/", "/today", "/moc", "/performance", "/paper", "/opportunity-scanner", "/premarket", "/swing", "/scan",
     "/alerts-log", "/alerts-log?view=shown", "/alerts-log?view=quiet", "/alerts-log?view=all",
     "/alerts-log?days=1", "/alerts-log?days=1&view=all",
     "/api/sidebar", "/api/pulse", "/api/trade-now", "/api/day-plan", "/api/candidates", "/api/big-prints",

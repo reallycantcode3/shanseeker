@@ -1556,6 +1556,7 @@ def api_tickers_clear():
 
 
 @app.route("/premarket")
+@app.route("/opportunity-scanner")   # 2026-12-01: renamed (Shan); /premarket kept for old links
 def premarket_page():
     """Premarket scan dashboard — wide scan across S&P 100, picks today's 15."""
     from lib.premarket_scanner import latest_scan_report
