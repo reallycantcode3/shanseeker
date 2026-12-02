@@ -110,6 +110,9 @@ class TickerSignals:
     reasons: list = field(default_factory=list)
     error: Optional[str] = None
     phase2_scanned: bool = False
+    # 2026-12-02: strike detail (lib/strike_detail.py) - where GEX moved, George OI adds, strikes to watch
+    strike_detail: Optional[dict] = None
+    small_book: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -404,20 +407,36 @@ def _phase2_scan(client: Bullflow, candidates: list[TickerSignals], top_n: int,
             # to the SAME expirations as today's filtered snap so we're
             # comparing the same contracts' positioning change overnight.
             prev_snap_raw = snapshot_at_prev_close(sig.ticker)
+            prev_strikes_matched = []
+            from . import strike_detail as _sd
+            gross = max(_sd.gross_book(snap.strikes), 0.0)
+            sig.small_book = gross < _sd.SMALL_BOOK_USD
             if prev_snap_raw is not None:
                 today_expirations = {s.expiration for s in snap.strikes}
                 prev_strikes_matched = [s for s in prev_snap_raw.strikes
                                          if s.expiration in today_expirations]
                 if prev_strikes_matched:
                     prev_total = sum(s.net_gex for s in prev_strikes_matched)
-                    if prev_total != 0:
-                        shift_pct = (snap.total_net_gex - prev_total) / abs(prev_total) * 100
+                    gross = max(gross, _sd.gross_book(prev_strikes_matched))
+                    sig.small_book = gross < _sd.SMALL_BOOK_USD
+                    # 2026-12-02: base = max(|prev|, 25% of the gross book). A near-zero
+                    # previous total (ORCL -$15K) made -6049%; a sign flip is now bounded.
+                    base = max(abs(prev_total), 0.25 * gross)
+                    if base > 0:
+                        shift_pct = (snap.total_net_gex - prev_total) / base * 100
                         sig.prev_close_net_gex = prev_total
                         sig.gex_shift_pct = shift_pct
-                        score, reason = _gex_shift_score(shift_pct)
-                        sig.score_gex_shift = score
-                        if reason:
-                            sig.reasons.append(reason)
+                        if sig.small_book:
+                            sig.reasons.append(f"GEX shifted {shift_pct:+.0f}% (small book, not scored)")
+                        else:
+                            score, reason = _gex_shift_score(shift_pct)
+                            sig.score_gex_shift = score
+                            if reason:
+                                sig.reasons.append(reason)
+            try:
+                sig.strike_detail = _sd.build(prev_strikes_matched, snap, None)
+            except Exception as e:
+                log.debug("strike detail %s failed: %s", sig.ticker, e)
 
             # Wall proximity — analyze the snap to find nearest wall + king node
             from .analyzer import analyze, derive_key_levels
@@ -471,6 +490,17 @@ def _phase2_scan(client: Bullflow, candidates: list[TickerSignals], top_n: int,
         # from the database. (Was 5.5 s: the old trial key's 1-per-5 s limit.)
         if i < total - 1 and _used_api:
             time.sleep(PHASE2_SPACING_S)
+    # 2026-12-02: George OI change per contract for the phase-2 names (cached per day, 4 at a time)
+    try:
+        from . import strike_detail as _sd
+        names = [s.ticker for s in top if s.strike_detail]
+        oi_map = _sd.george_oi_many(names) if names else {}
+        for s in top:
+            if s.strike_detail is not None and s.ticker in oi_map:
+                s.strike_detail["oi"] = oi_map[s.ticker]
+                s.strike_detail["watch"] = _sd.watch_strikes(s.strike_detail.get("gex") or {}, oi_map[s.ticker])
+    except Exception as e:
+        log.warning("[scan] George OI step failed: %s", e)
     # Sort by final score
     candidates.sort(key=lambda s: -s.pm_score)
     return candidates

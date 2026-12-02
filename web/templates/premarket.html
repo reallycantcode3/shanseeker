@@ -118,7 +118,7 @@
     {% for r in scan.report[:30] %}
     <tr class="{% if loop.index <= 15 %}pm-row-picked{% endif %}">
       <td>{{ loop.index }}{% if loop.index <= 15 %} ⭐{% endif %}</td>
-      <td><strong><a href="/ticker/{{ r.ticker }}">{{ r.ticker }}</a></strong></td>
+      <td>{% if r.strike_detail %}<button class="sd-toggle" onclick="sdToggle(this)" title="Strikes: where GEX moved, OI adds, what to watch">▸</button>{% endif %}<strong><a href="/ticker/{{ r.ticker }}">{{ r.ticker }}</a></strong></td>
       <td><strong>{{ "%.1f"|format(r.pm_score) }}</strong></td>
       <td class="{% if r.gap_pct and r.gap_pct > 0 %}bull{% elif r.gap_pct and r.gap_pct < 0 %}bear{% endif %}">
         {% if r.gap_pct is not none %}{{ "%+.2f"|format(r.gap_pct) }}%{% else %}—{% endif %}
@@ -130,7 +130,7 @@
         {% if not r.overnight_mega and not r.overnight_grenade and r.overnight_normal %}<span class="muted">{{ r.overnight_normal }}n</span>{% endif %}
       </td>
       <td class="{% if r.gex_shift_pct and r.gex_shift_pct > 0 %}bull{% elif r.gex_shift_pct and r.gex_shift_pct < 0 %}bear{% endif %}">
-        {% if r.gex_shift_pct is not none %}{{ "%+.0f"|format(r.gex_shift_pct) }}%{% else %}—{% endif %}
+        {% if r.gex_shift_pct is not none %}{{ "%+.0f"|format(r.gex_shift_pct) }}%{% if r.small_book %} <span class="muted" title="Gross 0-1 DTE GEX book under $10M: the % is not scored">small</span>{% endif %}{% else %}—{% endif %}
       </td>
       <td>
         {% if r.king_unacquired and r.king_strike %}
@@ -147,6 +147,42 @@
       <td>{% if r.nearest_wall_dist_pct is not none %}{{ "%+.2f"|format(r.nearest_wall_dist_pct) }}%{% else %}—{% endif %}</td>
       <td class="muted" style="font-size:11px;">{{ r.reasons | join(' · ') if r.reasons else '' }}</td>
     </tr>
+    {% if r.strike_detail %}{% set sd = r.strike_detail %}{% set g = sd.gex or {} %}{% set oi = sd.oi or {} %}
+    <tr class="sd-row" style="display:none;"><td colspan="10">
+      <div class="sd-wrap">
+        <div class="sd-col">
+          <div class="sd-h">Strikes to watch</div>
+          {% for w in sd.watch or [] %}
+            <div class="sd-line"><strong>{{ '%g'|format(w.strike) }}</strong> <span class="muted">{{ '%+.2f'|format(w.dist_pct) }}%</span> · {{ w.why }}</div>
+          {% else %}<div class="muted">—</div>{% endfor %}
+        </div>
+        <div class="sd-col">
+          <div class="sd-h">Where GEX moved <span class="muted">(0-1 DTE, prev close → now)</span></div>
+          {% if g.error %}<div class="muted">{{ g.error }}</div>{% else %}
+          <div class="sd-line">King <strong>{{ '%g'|format(g.king_prev) if g.king_prev is not none else '—' }} → {{ '%g'|format(g.king_now) if g.king_now is not none else '—' }}</strong> <span class="muted">({{ g.king_now_gex }})</span></div>
+          <div class="sd-line muted">+wall above {{ '%g'|format(g.wall_above) if g.wall_above is not none else '—' }} · below {{ '%g'|format(g.wall_below) if g.wall_below is not none else '—' }}</div>
+          {% for m in g.moves or [] %}
+            <div class="sd-line"><strong>{{ '%g'|format(m.strike) }}</strong> <span class="{{ 'bull' if m.up else 'bear' }}">{{ m.change }}</span> <span class="muted">({{ m.prev }} → {{ m.now }})</span></div>
+          {% endfor %}{% endif %}
+        </div>
+        <div class="sd-col">
+          <div class="sd-h">OI change <span class="muted">{% if oi.oi_date %}(clearing {{ oi.prev_date }} → {{ oi.oi_date }}, George){% endif %}</span></div>
+          {% if oi.error %}<div class="muted">{{ oi.error }}</div>
+          {% elif not oi %}<div class="muted">not fetched</div>
+          {% else %}
+            {% for c in oi.increases or [] %}
+              <div class="sd-line"><span class="{{ 'bull' if c.side == 'C' else 'bear' }}">{{ c.side }} {{ '%g'|format(c.strike) }}</span> {{ c.exp }} <strong class="bull">+{{ '{:,}'.format(c.d_oi) }}</strong> <span class="muted">({{ '{:,}'.format(c.prev_oi) }} → {{ '{:,}'.format(c.oi) }}{% if c.notional %} · ${{ '%.2fM'|format(c.notional / 1e6) if c.notional >= 1e6 else '%.0fK'|format(c.notional / 1e3) }}{% endif %} · {{ c.dist }}% away{% if c.lotto %} · lotto{% endif %})</span></div>
+            {% endfor %}
+            {% for c in oi.decreases or [] %}
+              <div class="sd-line"><span class="{{ 'bull' if c.side == 'C' else 'bear' }}">{{ c.side }} {{ '%g'|format(c.strike) }}</span> {{ c.exp }} <strong class="bear">{{ '{:,}'.format(c.d_oi) }}</strong> <span class="muted">({{ '{:,}'.format(c.prev_oi) }} → {{ '{:,}'.format(c.oi) }} · {{ c.dist }}% away)</span></div>
+            {% endfor %}
+            {% if oi.leaders %}<div class="sd-line muted" style="margin-top:4px;">Largest OI: {% for c in oi.leaders %}{{ c.side }} {{ '%g'|format(c.strike) }} {{ c.exp }} {{ '{:,}'.format(c.oi) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+            <div class="sd-line muted" style="font-size:10px; margin-top:4px;">OI is positioning, not direction: an add can be a buyer or a seller.</div>
+          {% endif %}
+        </div>
+      </div>
+    </td></tr>
+    {% endif %}
     {% endfor %}
   </tbody>
 </table>
@@ -248,9 +284,26 @@
 .king-target.king-up   { background: rgba(34,197,94,0.14); color: #4ade80; border:1px solid rgba(34,197,94,0.30); }
 .king-target.king-down { background: rgba(239,68,68,0.14); color: #f87171; border:1px solid rgba(239,68,68,0.30); }
 .king-target .muted { font-weight: 500; opacity: 0.85; }
+
+.sd-toggle { background: none; border: 1px solid var(--border); color: var(--muted, #9aa3b5); border-radius: 3px;
+  font-size: 10px; padding: 0 5px; margin-right: 6px; cursor: pointer; line-height: 16px; }
+.sd-toggle.open { color: var(--accent); border-color: var(--accent); }
+.sd-row td { background: var(--panel-2); padding: 10px 14px; }
+.sd-wrap { display: flex; gap: 28px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.sd-col { min-width: 240px; flex: 1; }
+.sd-h { font-size: 11px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; margin-bottom: 6px; }
+.sd-line { padding: 1px 0; }
 </style>
 
 <script>
+function sdToggle(btn) {
+  const row = btn.closest('tr').nextElementSibling;
+  if (!row || !row.classList.contains('sd-row')) return;
+  const open = row.style.display === 'none';
+  row.style.display = open ? '' : 'none';
+  btn.textContent = open ? '▾' : '▸';
+  btn.classList.toggle('open', open);
+}
 let scanStart = null;
 let pollInterval = null;
 
