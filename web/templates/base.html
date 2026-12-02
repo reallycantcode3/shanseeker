@@ -94,7 +94,7 @@
       background: #7a1f1f; color: #ffd9d9; border: 1px solid #c44;
       font-size: 11px; font-weight: 800; text-decoration: none;
       letter-spacing: .3px; white-space: nowrap;
-      animation: bp-blink 1s step-end infinite;
+      /* 2026-12-02: no blink - big prints are silent now */
     }
     .bp-pill:hover { animation-play-state: paused; opacity: 1; background: #a02828; }
   </style>
@@ -143,6 +143,15 @@
     </div>
     <div class="sidebar-section">
       <div class="sidebar-header">
+        <span>👀 Following (quiet)</span>
+        <a href="/alerts-log?days=1&view=quiet" class="muted" style="font-size:10px;">all →</a>
+      </div>
+      <div id="sidebar-following" class="sidebar-list">
+        <div class="sidebar-empty muted">No quiet setups today yet.</div>
+      </div>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-header">
         <span>📊 Recent Flow</span>
         <span class="muted" style="font-size:10px;">last 30m</span>
       </div>
@@ -188,6 +197,26 @@ async function refreshSidebar() {
     if (!r.ok) return;
     const data = await r.json();
     document.getElementById('sidebar-time').textContent = 'updated ' + new Date().toLocaleTimeString();
+
+    // 2026-12-02: Following (quiet) - today's best tracked setups. Never chimes or flashes.
+    try {
+      const fEl = document.getElementById('sidebar-following');
+      const fl = data.following || [];
+      if (fEl) fEl.innerHTML = fl.length ? fl.map(f => {
+        const cls = f.direction === 'bullish' ? 'bull' : 'bear';
+        const res = f.result === 'open'
+          ? (f.r_now !== null && f.r_now !== undefined ? `<span class="${f.r_now >= 0 ? 'bull' : 'bear'}">${f.r_now >= 0 ? '+' : ''}${f.r_now.toFixed(2)}R</span>` : '<span class="muted">open</span>')
+          : `<span class="${f.result === 't1' ? 'bull' : f.result === 'stop' ? 'bear' : 'muted'}">${f.result.toUpperCase()}</span>`;
+        const num = v => (v === null || v === undefined) ? '—' : Number(v).toFixed(2);
+        return `<a class="sb-setup sb-follow" href="/ticker/${f.ticker}" title="#${f.id} · needs: ${f.missing.join(', ') || 'nothing'}">
+          <div class="sb-row"><span class="sb-ticker">${f.ticker}</span><span class="sb-dir ${cls}" style="font-size:10px;">${f.tag || f.direction}</span>
+            <span class="sb-age muted">${f.time}</span><span style="margin-left:auto; font-size:11px; font-weight:700;">${res}</span></div>
+          <div class="sb-meta"><span class="sb-type">${f.setup}</span><span class="muted">${f.votes}/3${f.adr ? ' · ADR ✓' : ''}${f.rr !== null && f.rr !== undefined ? ' · ' + f.rr.toFixed(1) + ':1' : ''}</span></div>
+          <div class="sb-target muted">in ${num(f.entry)} · stop ${num(f.stop)} · T1 ${num(f.t1)}</div>
+          <div class="muted" style="font-size:10px;">needs: ${f.missing.join(', ') || '—'}</div>
+        </a>`;
+      }).join('') : '<div class="sidebar-empty muted">No quiet setups today yet.</div>';
+    } catch (e) { /* best-effort */ }
 
     // Setups — chime on any NEW high-confidence setup (conf ≥ 75), track first-seen timestamps
     const HIGH_CONF_THRESHOLD = 75;
@@ -375,9 +404,9 @@ async function refreshSidebar() {
         const seenBPSet = new Set(seenBP);
         const freshBP = (bpd.prints || []).filter(p => !seenBPSet.has(p.id));
         const bpInited = localStorage.getItem('shanseeker.bpInit') === '1';
-        if (freshBP.length && bpInited && !isMuted()) {
-          playBigPrintRing();
-          console.log('[alert] 🚨 BIG PRINT ring:', freshBP.map(p => p.ticker + ' #' + p.id));
+        // 2026-12-02 (Shan): big prints no longer ring; only grenade flow chimes.
+        if (freshBP.length && bpInited) {
+          console.log('[alert] BIG PRINT (silent):', freshBP.map(p => p.ticker + ' #' + p.id));
         }
         localStorage.setItem('shanseeker.bpInit', '1');
         const mergedBP = [...new Set([...(bpd.prints || []).map(p => p.id), ...seenBP])].slice(0, 100);
@@ -411,8 +440,8 @@ async function refreshSidebar() {
       const alertsInited = localStorage.getItem('shanseeker.alertsInit') === '1';
       if (!isMuted() && alertsInited) {
         // MEGA chimes play first (priority) — up to 2, more spaced
-        const m = Math.min(newMegas.length, 2);
-        for (let i = 0; i < m; i++) setTimeout(playMegaChime, i * 500);
+        // 2026-12-02 (Shan): MEGA (big premium) prints are silent now; grenades keep their chime.
+        const m = 0;
         // Then standard grenade chimes
         const n = Math.min(newGrenades.length, 3);
         for (let i = 0; i < n; i++) setTimeout(playGrenadeChime, (m * 500) + i * 280);

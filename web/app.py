@@ -3328,11 +3328,72 @@ def api_sidebar():
     all_alerts.sort(key=lambda a: -a["captured_at"])
     all_alerts = all_alerts[:20]
 
+    try:
+        following = _following_quiet()
+    except Exception as e:
+        app.logger.warning("following list failed: %s", e)
+        following = []
     return jsonify({
         "setups": setups_out,
         "alerts": all_alerts,
+        "following": following,
         "server_time": time.time(),
     })
+
+
+def _following_quiet(limit: int = 6) -> list[dict]:
+    """2026-12-02 (Shan): today's best QUIET setups - tracked, never notified.
+    Best first: still open, more checklist votes, ADR confirmed, higher R:R, newest.
+    One row per ticker+direction. Big prints are excluded (flow, not a setup)."""
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _Z
+    from lib.snapshots import connect
+    et = _Z("America/New_York")
+    start = _dt.now(et).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    with connect() as c:
+        rows = [dict(r) for r in c.execute(
+            """SELECT id, fired_at, ticker, setup_type, direction, signal_tag, entry_spot, current_spot,
+                      plan_stop, plan_t1, plan_rr, plan_result, checklist_json
+               FROM alerts_log WHERE visibility='quiet' AND fired_at >= ? AND setup_type != 'big_print'
+               ORDER BY fired_at DESC LIMIT 300""", (start,)).fetchall()]
+    pretty = {"level_rejection": "Level rejection", "failed_break": "Failed break", "wall_rejection": "Wall rejection",
+              "neg_gex_reversal": "Reversal", "disp_retrace_15m": "Disp. retrace 15m", "disp_retrace_1h": "Disp. retrace 1h"}
+    out, seen = [], set()
+    for r in rows:
+        try:
+            ck = json.loads(r.get("checklist_json") or "{}")
+        except Exception:
+            ck = {}
+        votes = sum(bool(ck.get(k)) for k in ("regime", "location", "flow"))
+        missing = [n for k, n in (("regime", "regime"), ("location", "location"), ("flow", "flow"), ("adr", "ADR close"))
+                   if not ck.get(k)]
+        rr = r.get("plan_rr")
+        if rr is not None and rr < 3:
+            missing.append(f"R:R {rr:.1f}")
+        entry, stop, spot = r.get("entry_spot"), r.get("plan_stop"), r.get("current_spot")
+        r_now = None
+        if entry and stop and spot and entry != stop:
+            sign = 1 if r["direction"] == "bullish" else -1
+            r_now = round(sign * (spot - entry) / abs(entry - stop), 2)
+        out.append({"id": r["id"], "ticker": r["ticker"], "direction": r["direction"],
+                    "tag": r.get("signal_tag") or "", "setup": pretty.get(r["setup_type"], r["setup_type"]),
+                    "time": _dt.fromtimestamp(r["fired_at"], et).strftime("%H:%M"), "entry": entry, "stop": stop,
+                    "t1": r.get("plan_t1"), "rr": rr, "votes": votes, "adr": bool(ck.get("adr")),
+                    "result": r.get("plan_result") or "open", "r_now": r_now, "missing": missing})
+    # closest to a shown signal first: checklist votes + ADR + R:R>=3 (0..5), then R:R
+    for x in out:
+        x["met"] = x["votes"] + int(x["adr"]) + int((x["rr"] or 0) >= 3)
+    out.sort(key=lambda x: (x["result"] != "open", -x["met"], -(x["rr"] or 0)))
+    best = []
+    for x in out:
+        k = (x["ticker"], x["direction"])
+        if k in seen:
+            continue
+        seen.add(k)
+        best.append(x)
+        if len(best) >= limit:
+            break
+    return best
 
 
 INDEX_TICKERS = {"SPY", "QQQ", "IWM"}
