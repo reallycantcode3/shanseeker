@@ -133,6 +133,16 @@ class TestCalls(Base):
         self.assertIsNone(c["fade"].get("right"))                  # no close yet
 
 
+    def test_half_day_calls_not_hidden_after_1250(self):
+        day = "2026-12-24"                                         # 13:00 close
+        moc.save_tick(day, "12:30:01", "window", 7407.0, 7344.73, {"src": {}})
+        moc.save_tick(day, "12:50:02", "window", 7416.64, 7344.73, {"src": {}, "gex": GEX})
+        moc.save_tick(day, "12:52:00", "window", 7407.53, 7344.73, {"src": {}})
+        c = B.day_calls(day, now_sec=12 * 3600 + 51 * 60)["calls"]
+        self.assertEqual(c["fade"]["call"], -1)                    # made at 12:50, shown at 12:51
+        self.assertEqual(c["jump"]["status"], "waits for 12:52")
+        self.assertEqual(c["final"]["status"], "waits for 12:59")
+
 class TestRecordAndBoard(Base):
     def test_record_counts_only_from_board_start(self):
         seed_day("2026-12-01")                                      # before the board: shown, never counted

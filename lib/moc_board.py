@@ -158,8 +158,9 @@ def day_calls(day: str, ticks: list[dict] | None = None, imb: dict | None = None
     if now_sec is not None:
         for s in STRATS:
             hh, mm = (int(x) for x in s["when"].split(":"))
+            hh -= sh                                        # 13:00 close: the 15:50 call is made at 12:50
             if now_sec < hh * 3600 + mm * 60:
-                calls[s["id"]] = {"call": 0, "status": "waits for %s" % s["when"], "why": ""}
+                calls[s["id"]] = {"call": 0, "status": "waits for %02d:%02d" % (hh, mm), "why": ""}
     return {"marks": mk, "close": close, "prior_close": pc, "move_bps_1550": move50, "calls": calls,
             "opt1550": o50, "optfinal": ofin, "tally": {"up": ups, "down": downs}}
 
