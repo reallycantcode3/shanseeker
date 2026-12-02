@@ -121,8 +121,8 @@ def main() -> int:
     p()
     p("## 3. Spot lag (Bullflow tick SPX vs one-second Robinhood SPX)")
     ts = tail_spx(day)
+    best = None
     if ts and win:
-        best = None
         for lag in range(0, 61, 1):
             diffs = [abs(t["spx"] - ts[secs(t["et"]) - lag]) for t in win if t.get("spx") and (secs(t["et"]) - lag) in ts]
             if len(diffs) >= 10:
@@ -171,6 +171,38 @@ def main() -> int:
         p("## 6. Grade")
         p(f"- day move at 15:50 {r.get('day_move_bps_1550')} bps, last 10 {r.get('last10_pts')} pts, faded {r.get('faded_day')}, "
           f"jump {r.get('jump_pts')} pts, counts for A2 {bool(day >= moc.FADE_FROM and r.get("day_move_bps_1550") and abs(r["day_move_bps_1550"]) >= moc.FADE_MIN_BPS)}")
+    # Problems go to Telegram (alarm), so a broken window is seen the same day, not in a file nobody opens.
+    probs = []
+    if len(win) < 100:
+        probs.append(f"only {len(win)} SPX ticks 15:30-16:00 (expect about 120): collector down or slowed?")
+    if not cl:
+        probs.append("no close row recorded")
+    elif rec and oc and abs(rec - oc) > 0.5:
+        probs.append(f"recorded close {rec} vs official {oc}")
+    bad = sum(n for (k, v), n in src.items() if v != "ok")
+    if win and bad > 0.1 * len(win) * 3:
+        probs.append(f"{bad} vendor failures across the window")
+    try:
+        c = sqlite3.connect(HERE / "data" / "snapshots.db", timeout=30)
+        row = c.execute("SELECT sent FROM moc_telegram WHERE day=?", (day,)).fetchone()
+        c.close()
+    except Exception:
+        row = None
+    if not row or not row[0]:
+        probs.append("the 15:48 Telegram read was not sent")
+    if best and best[0] > 2:
+        probs.append(f"Bullflow spot lags the one-second SPX by {best[0]} s")
+    p()
+    p("## Problems")
+    lines = "\n".join("- " + x for x in probs)
+    p(lines if probs else "- none")
+    if probs and "--quiet" not in sys.argv:
+        try:
+            import moc_telegram
+            moc_telegram.send("MOC check %s: %d problem(s)\n%s\nReport: Strategy Review/MOC_1201/live/%s.md"
+                              % (day, len(probs), lines, day))
+        except Exception as e:
+            p(f"- alarm not sent: {type(e).__name__}")
     OUTDIR.mkdir(parents=True, exist_ok=True)
     (OUTDIR / f"{day}.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     return 0

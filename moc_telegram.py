@@ -142,6 +142,10 @@ def main() -> int:
     if kind != "full" and not DRY:
         log("%s: %s session, nothing sent" % (day, kind))
         return 0
+    if not DRY and not ((15, 40) <= (now.hour, now.minute) <= (15, 58)):
+        # the task catches up after a reboot; a read sent after 15:58 is useless (0DTE closes at 16:00)
+        log("%s: started at %s, outside 15:40-15:58, nothing sent" % (day, now.strftime("%H:%M")))
+        return 0
     st = moc.state(now)
     spx, move, opts, stale = st.get("spx"), st.get("day_move_bps"), list(st.get("options") or []), False
     if not spx or (st.get("age_sec") or 1e9) > 120:
