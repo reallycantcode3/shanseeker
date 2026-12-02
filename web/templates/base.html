@@ -33,6 +33,7 @@
     <a href="{{ url_for('gex_scan_page') }}" class="{% if request.endpoint == 'gex_scan_page' %}active{% endif %}">🗺 GEX Scan</a>
     <a href="{{ url_for('tickers_page') }}" class="{% if request.endpoint == 'tickers_page' %}active{% endif %}">📋 Tickers</a>
     <a href="{{ url_for('moc_page') }}" class="{% if request.endpoint == 'moc_page' %}active{% endif %}">⏱ MOC</a>
+    <a href="{{ url_for('moc_board_page') }}" class="{% if request.endpoint == 'moc_board_page' %}active{% endif %}">MOC board</a>
 
     {# MISC dropdown — diagnostic + reference pages, available but out of the way. #}
     <div class="nav-misc">

@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}MOC board — ShanSeeker{% endblock %}
+{% block content %}
+<style>
+  .mb-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
+  .mb-big { font-size:24px; font-weight:700; }
+  .mb-h { font-size:11px; text-transform:uppercase; letter-spacing:.6px; color:#8593a8; margin:0 0 6px; }
+  .mb-row { display:flex; justify-content:space-between; gap:10px; padding:3px 0; font-size:13px; }
+  .mb-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .mb-table th { text-align:left; color:#8593a8; font-weight:600; padding:4px 6px; border-bottom:1px solid #2a3142; }
+  .mb-table td { padding:4px 6px; border-bottom:1px solid #1b2130; vertical-align:top; }
+  .mb-chip { display:inline-block; padding:1px 7px; border-radius:10px; font-size:10px; font-weight:700; letter-spacing:.3px; background:#262b36; color:#8593a8; white-space:nowrap; }
+  .chip-LEAD { background:#3d3414; color:#f0c75e; } .chip-EXPLORATORY { background:#2c2550; color:#b9a7ff; }
+  .chip-UNTESTED, .chip-PENDING { background:#1d2c3d; color:#7fb6e8; } .chip-INFO { background:#183531; color:#6fd3c0; }
+  .mb-up { color:#3fbd7f; } .mb-dn { color:#e06a5a; } .mb-warn { color:#f0c75e; } .mb-muted { color:#8593a8; }
+  .mb-ok { color:#3fbd7f; font-weight:700; } .mb-bad { color:#e06a5a; font-weight:700; }
+</style>
+
+<div class="journal-header">
+  <h1 style="margin:0;">MOC strategy board</h1>
+  <div class="muted journal-subtitle">
+    Each strategy makes one call at a fixed time from what is known then, is graded against the official SPX close, and
+    builds its own forward record. Confluence is a strategy too, so whether agreement helps gets measured.
+    Labels come from the tests only. Not a recommendation. <a href="{{ url_for('moc_page') }}">Back to the MOC calculator</a>
+  </div>
+</div>
+
+<div class="panel">
+  <div style="display:flex; gap:26px; flex-wrap:wrap; align-items:baseline;">
+    <div><div class="mb-h">SPX index</div><div class="mb-big" id="b-spx">—</div></div>
+    <div><div class="mb-h">Options-implied close</div><div class="mb-big" id="b-impl">—</div></div>
+    <div><div class="mb-h">Options minus index</div><div class="mb-big" id="b-gap">—</div></div>
+    <div><div class="mb-h">Straddle / expected move</div><div class="mb-big" id="b-str">—</div></div>
+    <div style="margin-left:auto; text-align:right;"><div class="mb-h">Feed</div><div id="b-feed" style="font-size:12px;">—</div></div>
+  </div>
+  <div class="muted" style="font-size:11px; margin-top:6px;">
+    Options-implied close = 10 x (call mid - put mid + strike) on the at-the-money XSP pair from the last poll: what the
+    0DTE contracts price the official close at. Expected move = 0.82 x the straddle (2026: the last 10 minutes moved a median
+    82% of the 15:50 straddle). Before 15:59 the gap did not predict the close (48% at 15:50); in the final minute it called
+    the auction step 79% of the time, too late to trade.
+  </div>
+</div>
+
+<div class="panel">
+  <div class="mb-h">Calls today <span id="b-tally" style="text-transform:none; letter-spacing:0;"></span></div>
+  <table class="mb-table" id="b-calls"></table>
+</div>
+
+<div class="panel">
+  <div class="mb-h">Forward record (sessions from <span id="b-from"></span>)</div>
+  <table class="mb-table" id="b-record"></table>
+  <div class="muted" style="font-size:11px; margin-top:6px;">A strategy earns trust here, not from a good day. 90 sessions is roughly what
+    it takes to tell 60% from a coin flip. Points = official close minus the price at the call, in the call's direction.</div>
+</div>
+
+<div class="panel">
+  <div class="mb-h">By session</div>
+  <table class="mb-table" id="b-log"></table>
+</div>
+
+<script>
+function esc(x){ return String(x==null?'':x).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function num(x,d){ return (x==null||isNaN(x))?'—':Number(x).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}); }
+function sgn(x,d,suf){ if(x==null||isNaN(x)) return '—'; return '<span class="'+(x>0?'mb-up':(x<0?'mb-dn':''))+'">'+(x>0?'+':'')+num(x,d)+(suf||'')+'</span>'; }
+function chip(l){ const k=(l||'').split(/[ ,]/)[0]; return '<span class="mb-chip chip-'+esc(k)+'">'+esc(l)+'</span>'; }
+function arrow(c){ return c>0?'<span class="mb-up">▲ higher</span>':(c<0?'<span class="mb-dn">▼ lower</span>':'<span class="mb-muted">—</span>'); }
+function mini(c){ if(!c) return '<span class="mb-muted">·</span>'; if(!c.call) return '<span class="mb-muted">·</span>';
+  const a = c.call>0?'▲':'▼'; if(c.right==null) return '<span class="mb-muted">'+a+'</span>';
+  return '<span class="'+(c.right?'mb-ok':'mb-bad')+'">'+a+' '+(c.pts>0?'+':'')+num(c.pts,1)+'</span>'; }
+
+async function load(){
+  let d; try{ d = await (await fetch('/api/moc/board')).json(); }catch(e){ return; }
+  if(d.error){ document.getElementById('b-feed').textContent='error: '+d.error; return; }
+  const L = d.live;
+  document.getElementById('b-spx').textContent = d.spx? num(d.spx,2):'—';
+  document.getElementById('b-impl').textContent = L? num(L.implied,2):'—';
+  document.getElementById('b-gap').innerHTML = L? sgn(L.gap,2,' pts')+' <span class="mb-muted" style="font-size:12px;">(quote noise about ±'+num(L.half_spread_pts,1)+')</span>':'—';
+  document.getElementById('b-str').innerHTML = L? num(L.straddle_pts,1)+' <span class="mb-muted" style="font-size:14px;">/ ~'+num(L.expected_move_pts,1)+' pts</span>':'—';
+  let f = d.phase==='window'?'<span class="mb-up">LIVE 15:30-16:00</span>':(d.phase==='close'?'recording the close':'<span class="mb-muted">outside 15:30-16:00 ET</span>');
+  f += '<br><span class="mb-muted">last poll '+esc(d.last_tick_et||'none today')+(d.age_sec!=null?' ('+d.age_sec+' s ago)':'')+(L?' · options '+esc(L.et):'')+'</span>';
+  document.getElementById('b-feed').innerHTML = f;
+  document.getElementById('b-from').textContent = d.board_from;
+
+  const T = d.today||{}, C = T.calls||{};
+  document.getElementById('b-tally').innerHTML = T.tally? ' · tradable calls: <span class="mb-up">'+T.tally.up+' up</span>, <span class="mb-dn">'+T.tally.down+' down</span>':'';
+  let r = '<tr><th>Strategy</th><th>Test</th><th>At</th><th>Call</th><th>From</th><th>Result</th><th>Why</th><th>Evidence</th></tr>';
+  (d.strategies||[]).forEach(s=>{ const c = C[s.id]||{};
+    const res = c.right==null? (c.status==='called'?'<span class="mb-muted">waits for the close</span>':'<span class="mb-muted">'+esc(c.status||'')+'</span>')
+              : '<span class="'+(c.right?'mb-ok':'mb-bad')+'">'+(c.right?'right':'wrong')+' '+sgn(c.pts,1,' pts')+'</span>';
+    r += '<tr><td>'+esc(s.name)+(s.tradable?'':' <span class="mb-muted">(not tradable)</span>')+'</td><td>'+chip(s.label)+'</td><td>'+esc(s.when)+'</td><td>'+arrow(c.call)+'</td><td>'+(c.base!=null? num(c.base,2)+' <span class="mb-muted">'+esc(c.base_et||'')+'</span>':'—')+'</td><td>'+res+'</td><td class="mb-muted">'+esc(c.why||'')+'</td><td class="mb-muted" style="font-size:11px;">'+esc(s.evidence)+'</td></tr>'; });
+  document.getElementById('b-calls').innerHTML = r;
+
+  let q = '<tr><th>Strategy</th><th>Test</th><th>Calls graded</th><th>Right</th><th>Avg points</th></tr>';
+  (d.record||[]).forEach(x=>{ q += '<tr><td>'+esc(x.name)+'</td><td>'+chip(x.label)+'</td><td>'+num(x.n,0)+' <span class="mb-muted">of '+num(x.sessions_graded,0)+' sessions</span></td><td>'+(x.hit_pct==null?'—':num(x.hit_pct,0)+'% ('+x.right+'/'+x.n+')')+'</td><td>'+sgn(x.mean_pts,2,' pts')+'</td></tr>'; });
+  document.getElementById('b-record').innerHTML = q;
+
+  const ids = (d.strategies||[]).map(s=>s.id);
+  let g = '<tr><th>Day</th><th>Day move 15:50</th>'+(d.strategies||[]).map(s=>'<th title="'+esc(s.name)+'">'+esc(s.id)+'</th>').join('')+'<th>Straddle 15:50</th><th>Moved 15:50 to close</th></tr>';
+  (d.log||[]).forEach(x=>{ g += '<tr><td>'+esc(x.day)+(x.counted?'':' <span class="mb-muted">(before the board)</span>')+'</td><td>'+sgn(x.move_bps_1550!=null?x.move_bps_1550/100:null,2,'%')+'</td>'+ids.map(i=>'<td>'+mini((x.calls||{})[i])+'</td>').join('')+'<td>'+num(x.straddle_1550,1)+'</td><td>'+num(x.realized_1550,1)+'</td></tr>'; });
+  if(!(d.log||[]).length) g += '<tr><td colspan="12" class="mb-muted">No sessions recorded yet.</td></tr>';
+  document.getElementById('b-log').innerHTML = g;
+}
+load(); setInterval(load, 5000);
+</script>
+{% endblock %}

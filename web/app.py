@@ -996,6 +996,22 @@ def api_moc_imbalance():
     return jsonify({"ok": True, "saved": got})
 
 
+@app.route("/moc/board")
+def moc_board_page():
+    """MOC strategy board: each strategy's call at its fixed time, graded vs the official close, forward record."""
+    return render_template("moc_board.html")
+
+
+@app.route("/api/moc/board")
+def api_moc_board():
+    """Reads moc_ticks / moc_imbalance only (lib/moc_board.py). No vendor call."""
+    from lib import moc_board
+    try:
+        return jsonify(moc_board.board())
+    except Exception as e:
+        return jsonify({"error": str(e)[:200]}), 500
+
+
 @app.route("/scan")
 def gex_scan_page():
     """GEX map scanner — PM-style structural scan with heatmap grids."""
