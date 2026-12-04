@@ -128,6 +128,117 @@ def auto_paper_proven_picks(segments: dict) -> dict:
     return stats
 
 
+# ───────────────────────── auto-enter every actionable pick ─────────────────────────
+# 2026-12-03 (Shan: "enter swings on every swing it calls as actionable").
+# Actionable = the scan's NEW + STILL_ACTIVE picks that are not SUPPRESSED (measure-only).
+# Paper only: 1 contract, bought at the live Robinhood ASK (same fill rule as the intraday
+# real paper book), listed strike nearest the scan's strike, first listed expiry at or after
+# today + trade DTE. One open swing per ticker. Run by the 09:45 ET weekday task
+# (ShanSeeker_SwingEnter_0945 -> `python -m lib.swing_trade_manager enter`).
+
+def _et_now():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("America/New_York"))
+
+
+def _market_open_now() -> bool:
+    n = _et_now()
+    if n.weekday() >= 5:
+        return False
+    m = n.hour * 60 + n.minute
+    return 9 * 60 + 35 <= m <= 15 * 60 + 55
+
+
+def actionable_picks(segments: dict) -> list[dict]:
+    out = []
+    for bucket in ("new", "still_active"):
+        for p in (segments or {}).get(bucket, []) or []:
+            if p.get("suppressed") or p.get("edge_grade") == "SUPPRESSED":
+                continue
+            if not (p.get("trade") or {}).get("action"):
+                continue
+            out.append(p)
+    return out
+
+
+def enter_actionable_picks(segments: dict, *, force: bool = False) -> dict:
+    """Enter (paper) every actionable pick that has no open swing yet.
+    Refuses outside 09:35-15:55 ET on weekdays unless force=True (quotes are stale)."""
+    from datetime import date, timedelta
+    from .option_symbol import next_friday_at_or_after
+    from . import rh_quotes
+    stats = {"actionable": 0, "entered": 0, "upgraded": 0, "skipped_open": 0,
+             "no_quote": 0, "errors": 0, "rows": []}
+    if not force and not _market_open_now():
+        stats["refused"] = "market closed (quotes stale)"
+        return stats
+    picks = actionable_picks(segments)
+    stats["actionable"] = len(picks)
+    for p in picks:
+        ticker = (p.get("ticker") or "").upper()
+        trade = p.get("trade") or {}
+        try:
+            with connect() as c:
+                open_rows = [dict(r) for r in c.execute(
+                    "SELECT id, status, setup, direction FROM swing_trades "
+                    "WHERE ticker = ? AND status IN ('watching','entered') ORDER BY added_at DESC",
+                    (ticker,)).fetchall()]
+            if any(r["status"] == "entered" for r in open_rows):
+                stats["skipped_open"] += 1
+                continue
+            is_call = "CALL" in (trade.get("action") or "").upper()
+            dte = int(trade.get("dte") or p.get("ideal_dte") or 21)
+            target = next_friday_at_or_after(date.today() + timedelta(days=dte))
+            q = rh_quotes.resolve_contract(ticker, target, is_call, float(trade.get("strike") or 0))
+            if not q or not q.get("ask"):
+                stats["no_quote"] += 1
+                log.info("swing enter: %s no Robinhood quote, skipped", ticker)
+                continue
+            now = time.time()
+            ask = float(q["ask"])
+            mid = q.get("mid")
+            note = (f"auto_enter {date.today().isoformat()}: RH ask {ask:.2f} "
+                    f"(bid {float(q.get('bid') or 0):.2f}, delta {q.get('delta')})")
+            same = next((r for r in open_rows if r["status"] == "watching"
+                         and r["setup"] == p.get("setup") and r["direction"] == p.get("direction")), None)
+            with connect() as c:
+                if same:
+                    c.execute(
+                        """UPDATE swing_trades SET status='entered', entered_at=?, entered_price=?,
+                               entered_contracts=1, option_symbol=?, expiration_date=?,
+                               trade_strike=?, premium_at_add=?, current_premium=?,
+                               premium_last_fetched=?, last_updated=?, notes=? WHERE id=?""",
+                        (now, ask, q["symbol"], q["expiry"].isoformat(), q["strike"], ask, mid,
+                         now, now, note, same["id"]))
+                    rid = same["id"]
+                    stats["upgraded"] += 1
+                else:
+                    cur = c.execute(
+                        """INSERT INTO swing_trades
+                            (ticker, setup, direction, confidence, score, sector,
+                             entry_low, entry_high, target_1, target_2, stop, ideal_dte,
+                             trade_action, trade_strike, trade_dte, trade_moneyness, spot_at_add,
+                             status, entered_at, entered_price, entered_contracts,
+                             option_symbol, expiration_date, premium_at_add, current_premium,
+                             premium_last_fetched, added_at, last_updated, reasons_json, notes)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'entered',?,?,1,?,?,?,?,?,?,?,?,?)""",
+                        (ticker, p.get("setup"), p.get("direction"), p.get("confidence"),
+                         p.get("score"), p.get("sector"), p.get("entry_low"), p.get("entry_high"),
+                         p.get("target_1"), p.get("target_2"), p.get("stop"), p.get("ideal_dte"),
+                         trade.get("action"), q["strike"], dte, trade.get("moneyness"),
+                         p.get("close"), now, ask, q["symbol"], q["expiry"].isoformat(), ask, mid,
+                         now, now, now, json.dumps((p.get("reasons") or [])[:6]), note))
+                    rid = cur.lastrowid
+                    stats["entered"] += 1
+            stats["rows"].append({"id": rid, "ticker": ticker, "symbol": q["symbol"], "ask": ask})
+            log.info("swing enter #%d %s %s @ %.2f", rid, ticker, q["symbol"], ask)
+        except Exception as e:
+            stats["errors"] += 1
+            log.warning("swing enter %s failed: %s", ticker, e)
+    return stats
+
+
 # ───────────────────────── daily refresh + alerts ─────────────────────────
 
 def _yf_spot(ticker: str) -> Optional[float]:
@@ -317,7 +428,7 @@ def open_managed_trades() -> list[dict]:
 def _main():
     import argparse
     p = argparse.ArgumentParser(description="Swing-trade manager")
-    p.add_argument("mode", choices=["refresh", "auto-paper", "alerts"],
+    p.add_argument("mode", choices=["refresh", "auto-paper", "alerts", "enter"],
                     help="refresh = daily premium + transitions, "
                          "auto-paper = grade latest scan + add PROVEN, "
                          "alerts = print current alerts")
@@ -335,6 +446,15 @@ def _main():
             seg = enrich_segments(seg)
         stats = auto_paper_proven_picks(seg) if seg else {}
         print(f"Auto-paper done: {stats}")
+        return
+
+    if args.mode == "enter":
+        from .swing_scanner import latest_swing_report
+        from .swing_segments import segment_scan
+        r = latest_swing_report()
+        seg = segment_scan(r) if r else None
+        stats = enter_actionable_picks(seg) if seg else {"error": "no scan"}
+        print(f"Swing enter done: {stats}")
         return
 
     if args.mode == "alerts":

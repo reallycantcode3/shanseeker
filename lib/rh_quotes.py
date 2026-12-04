@@ -214,3 +214,46 @@ def pick_by_delta(ticker: str, expiry: date, is_call: bool, spot: float,
     except Exception as e:
         log.debug("rh pick_by_delta %s failed: %s", ticker, e)
         return None
+
+
+def resolve_contract(ticker: str, target_expiry: date, is_call: bool, strike: float,
+                     max_weeks: int = 5) -> dict | None:
+    """2026-12-03 (swing auto-enter): the first listed expiry on/after `target_expiry`
+    (Fridays, up to `max_weeks` on) and the listed strike nearest `strike`, with its live quote.
+    Returns {symbol, expiry, strike, bid, ask, mid, delta, iv, source} or None."""
+    from datetime import timedelta
+    try:
+        week = target_expiry
+        tries = []
+        for _ in range(max_weeks + 1):
+            tries += [week, week - timedelta(days=1)]   # Friday, then Thursday (holiday weeks)
+            week = week + timedelta(days=7)
+        for exp in tries:
+            if exp < target_expiry - timedelta(days=1):
+                continue
+            params = {"chain_symbol": ticker.upper(), "expiration_dates": exp.isoformat(),
+                      "type": "call" if is_call else "put", "state": "active"}
+            best = None
+            cursor = None
+            for _p in range(4):
+                page = _get(cursor or "options/instruments/", None if cursor else params)
+                for r in page.get("results") or []:
+                    k = float(r["strike_price"])
+                    d = abs(k - strike)
+                    if best is None or d < best[0]:
+                        best = (d, k, r.get("url"))
+                cursor = page.get("next")
+                if not cursor:
+                    break
+            if best:
+                _, k, url = best
+                q = _md([url]).get(url) or {}
+                sym = "O:%s%s%s%08d" % (ticker.upper(), exp.strftime("%y%m%d"),
+                                         "C" if is_call else "P", int(round(k * 1000)))
+                _inst_cache[sym] = url
+                return dict(q, symbol=sym, expiry=exp, strike=k, source="rh")
+    except RHUnavailable:
+        return None
+    except Exception as e:
+        log.debug("rh resolve_contract %s failed: %s", ticker, e)
+    return None
