@@ -41,8 +41,8 @@ AUTO_PAPER_DEDUPE_DAYS = 5
 # threshold so behavior is consistent.
 EARNINGS_CLOSE_DAYS = 7
 
-# Yfinance-based premium refresh fallback. The contract symbol on the row is
-# OCC-format; we pull its mid via the existing helper.
+# Premium refresh: Robinhood mid first (2026-12-03), Yahoo fallback. The contract
+# symbol on the row is OCC-format; we pull its price via the existing helper.
 
 
 # ───────────────────────── auto-paper ─────────────────────────
@@ -148,7 +148,8 @@ def _option_premium(symbol: Optional[str]) -> Optional[float]:
         return None
     try:
         from .option_symbol import current_option_premium_with_source
-        price, _ = current_option_premium_with_source(None, symbol, lookback_seconds=300)
+        price, _ = current_option_premium_with_source(None, symbol, lookback_seconds=300,
+                                                       prefer_rh=True)
         return float(price) if price else None
     except Exception:
         return None

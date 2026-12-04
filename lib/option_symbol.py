@@ -267,21 +267,39 @@ def _bs_estimate(spot: float, strike: float, days_to_expiry: float,
 
 
 def current_option_premium(client, occ_sym: str,
-                            lookback_seconds: int = 600) -> Optional[float]:
+                            lookback_seconds: int = 600,
+                            prefer_rh: bool = False) -> Optional[float]:
     """Backward-compatible wrapper — returns just the price (drop the source tag).
     Use `current_option_premium_with_source` for the source-aware return.
     """
-    price, _ = current_option_premium_with_source(client, occ_sym, lookback_seconds)
+    price, _ = current_option_premium_with_source(client, occ_sym, lookback_seconds,
+                                                  prefer_rh=prefer_rh)
     return price
+
+
+def _premium_via_rh(occ_sym: str) -> Optional[float]:
+    """2026-12-03: Robinhood bid/ask mid for one contract (read-only, paced, see
+    lib/rh_quotes.py). None on any miss so callers fall through to Yahoo."""
+    try:
+        from .rh_quotes import option_quote
+        q = option_quote(occ_sym)
+    except Exception:
+        return None
+    if not q:
+        return None
+    mid = q.get("mid")
+    return float(mid) if mid and mid > 0 else None
 
 
 def current_option_premium_with_source(client, occ_sym: str,
                             lookback_seconds: int = 600,
                             spot_for_fallback: Optional[float] = None,
-                            iv_for_fallback: Optional[float] = None) -> tuple[Optional[float], str]:
+                            iv_for_fallback: Optional[float] = None,
+                            prefer_rh: bool = False) -> tuple[Optional[float], str]:
     """Fetch a current option premium with multi-source fallback.
 
     Returns (price, source_tag) where source_tag is one of:
+      'rh'      → Robinhood bid/ask mid (only when prefer_rh=True; swing callers)
       'yf'      → yfinance live quote (most accurate)
       'yf_alt'  → yfinance but for a different expiry than requested
       'bs'      → Black-Scholes estimate (fallback when yfinance has no chain)
@@ -297,6 +315,12 @@ def current_option_premium_with_source(client, occ_sym: str,
     if not parsed:
         return None, ""
     ticker, expiry, is_call, strike = parsed
+
+    # Swing callers ask for Robinhood first (2026-12-03); Yahoo stays the fallback.
+    if prefer_rh:
+        rh = _premium_via_rh(occ_sym)
+        if rh:
+            return rh, "rh"
 
     # Primary: yfinance with the exact requested expiry
     price = _premium_via_yfinance(occ_sym)

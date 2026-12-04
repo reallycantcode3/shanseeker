@@ -2048,7 +2048,7 @@ def api_swing_trades_add():
             occ_sym = None
         if occ_sym:
             try:
-                premium = current_option_premium(Bullflow(), occ_sym)
+                premium = current_option_premium(Bullflow(), occ_sym, prefer_rh=True)
                 if premium is not None and premium <= 0:
                     premium = None
             except Exception:
@@ -2111,7 +2111,7 @@ def api_swing_trades_refresh_premium(trade_id):
         if not row["option_symbol"]:
             return jsonify({"error": "no option symbol stored — re-add the trade"}), 400
 
-        premium = current_option_premium(Bullflow(), row["option_symbol"])
+        premium = current_option_premium(Bullflow(), row["option_symbol"], prefer_rh=True)
         if premium is None:
             return jsonify({"error": "could not fetch premium"}), 502
 
@@ -2141,7 +2141,7 @@ def api_swing_trades_refresh_all():
             "SELECT id, option_symbol FROM swing_trades WHERE status IN ('watching','entered') AND option_symbol IS NOT NULL"
         ).fetchall()
         for r in rows:
-            p = current_option_premium(client, r["option_symbol"])
+            p = current_option_premium(client, r["option_symbol"], prefer_rh=True)
             if p is None:
                 failed += 1
                 continue
