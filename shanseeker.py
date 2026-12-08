@@ -98,6 +98,9 @@ SUPPRESS_FIRE_PAIRS: set[tuple[str, str]] = {
 # losses. Distinct from SUPPRESS_FIRE_PAIRS (which blocks the fire entirely).
 AUTO_PAPER_EXCLUDE_PAIRS: set[tuple[str, str]] = {
     ("failed_break", "bullish"),     # 12.4% graded over 11 distinct days
+    # 2026-12-08 (Shan "Do it now"): shadow 12-01..12-07 n239 -$5,257 (-10.8%),
+    # real 5 trades -$72. Shadow keeps opening it (tag proven_loser).
+    ("failed_break", "bearish"),
     ("pin_magnet", "bearish"),       # 0 wins / 11, across 5 days
     ("level_rejection", "bullish"),  # 0 wins / 13
     ("level_rejection", "bearish"),
