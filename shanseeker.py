@@ -1246,6 +1246,13 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                         except Exception as _e:
                             log.debug("    disp plan stamp failed: %s", _e)
                         _stamp_context(sid, ticker, ev.direction, ev.spot, chart_read, analysis)
+                        # 2026-12-08 DISP_LAB_1208: log-only contract/exit lab for 1h fires
+                        # (own thread, never blocks; review_1202/DISP_LAB_1208.md).
+                        try:
+                            from lib.disp_lab import register as _dl_register
+                            _dl_register(int(sid), ticker, ev)
+                        except Exception as _e:
+                            log.debug("    disp_lab register failed: %s", _e)
                         new_logged += 1
                         log.info("    INTRADAY DISP TRIGGERED %s [%s %s] conf=%d (raw=%d) "
                                  "entry=$%.2f stop=$%.2f T1=$%.2f -> alert id=%d %s",
@@ -1376,14 +1383,6 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
         updated = 0
 
     # (option-premium refresh moved above the P&L update on 2026-12-02: _refresh_option_premiums)
-
-    # 2026-12-07 ALT_DTE_1207: log-only 5-7 DTE / 0.60-delta contract for disp_retrace_1h
-    # signals. Runs AFTER plan outcomes so a T1/stop is priced in the same cycle.
-    try:
-        from lib.alt_contract import run_for_ticker as _alt_run
-        _alt_run(ticker)
-    except Exception as _e:
-        log.debug("    alt contract hook failed for %s: %s", ticker, _e)
 
     # Lifecycle recompute: detect state transitions (active -> invalidated, etc.)
     # and push Discord notifications for the important ones.
@@ -1614,6 +1613,11 @@ def main(market_hours_only: bool = True):
     log.info("ShanSeeker started — %d tickers, %.1fs per call",
              len(initial), NETGEX_INTERVAL_SEC)
     log.info("Initial tickers: %s", ", ".join(initial))
+    try:   # 2026-12-08 DISP_LAB_1208: resume today's open lab rows after a restart
+        from lib.disp_lab import start_if_open_rows as _dl_resume
+        _dl_resume()
+    except Exception as _e:
+        log.debug("disp_lab resume failed: %s", _e)
     # Surface today's macro events so we know what suppression windows to expect
     try:
         from lib.macro_calendar import events_today, next_event

@@ -106,6 +106,10 @@ def _md(urls: list[str]) -> dict[str, dict]:
                 "mid": round((bid + ask) / 2, 4) if ask > 0 else None,
                 "delta": float(m["delta"]) if m.get("delta") else None,
                 "iv": float(m["implied_volatility"]) if m.get("implied_volatility") else None,
+                # 2026-12-08 (DISP_LAB): extra market-data fields, read-only additions
+                "theta": float(m["theta"]) if m.get("theta") else None,
+                "oi": int(float(m["open_interest"])) if m.get("open_interest") not in (None, "") else None,
+                "volume": int(float(m["volume"])) if m.get("volume") not in (None, "") else None,
             }
     return out
 
@@ -257,3 +261,65 @@ def resolve_contract(ticker: str, target_expiry: date, is_call: bool, strike: fl
     except Exception as e:
         log.debug("rh resolve_contract %s failed: %s", ticker, e)
     return None
+
+
+def chain(ticker: str, expiry: date, is_call: bool, spot: float, window_pct: float = 12.0) -> list[dict]:
+    """2026-12-08 (DISP_LAB): every listed strike within window_pct of spot for one expiry, with its live
+    quote. [{symbol, url, strike, bid, ask, mid, delta, iv, theta, oi, volume}] ([] on any miss)."""
+    try:
+        urls: dict[str, float] = {}
+        cursor = None
+        params = {"chain_symbol": ticker.upper(), "expiration_dates": expiry.isoformat(),
+                  "type": "call" if is_call else "put", "state": "active"}
+        for _ in range(6):
+            page = _get(cursor or "options/instruments/", None if cursor else params)
+            for r in page.get("results") or []:
+                k = float(r["strike_price"])
+                if spot > 0 and abs(k - spot) / spot * 100 <= window_pct:
+                    urls[r["url"]] = k
+            cursor = page.get("next")
+            if not cursor:
+                break
+        if not urls:
+            return []
+        md = _md(list(urls))
+        out = []
+        for u, k in urls.items():
+            q = md.get(u)
+            if not q:
+                continue
+            sym = "O:%s%s%s%08d" % (ticker.upper(), expiry.strftime("%y%m%d"), "C" if is_call else "P",
+                                     int(round(k * 1000)))
+            _inst_cache[sym] = u
+            out.append(dict(q, symbol=sym, url=u, strike=k))
+        return out
+    except RHUnavailable:
+        return []
+    except Exception as e:
+        log.debug("rh chain %s %s failed: %s", ticker, expiry, e)
+        return []
+
+
+def has_expiry(ticker: str, expiry: date, is_call: bool) -> bool:
+    page = _get("options/instruments/", {"chain_symbol": ticker.upper(), "expiration_dates": expiry.isoformat(),
+                                         "type": "call" if is_call else "put", "state": "active"})
+    return bool(page.get("results"))
+
+
+def stock_quotes(tickers: list[str]) -> dict[str, float]:
+    """2026-12-08 (DISP_LAB): last trade price per ticker from Robinhood quotes/ (read-only). {} on any miss."""
+    out: dict[str, float] = {}
+    tickers = sorted({t.upper() for t in tickers if t})
+    try:
+        for i in range(0, len(tickers), 50):
+            res = _get("quotes/", {"symbols": ",".join(tickers[i:i + 50])}).get("results") or []
+            for q in res:
+                if q and q.get("symbol"):
+                    px = q.get("last_trade_price") or q.get("last_extended_hours_trade_price")
+                    if px:
+                        out[q["symbol"].upper()] = float(px)
+    except RHUnavailable:
+        return out
+    except Exception as e:
+        log.debug("rh stock_quotes failed: %s", e)
+    return out
