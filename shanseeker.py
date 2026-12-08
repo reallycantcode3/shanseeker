@@ -1377,6 +1377,14 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
 
     # (option-premium refresh moved above the P&L update on 2026-12-02: _refresh_option_premiums)
 
+    # 2026-12-07 ALT_DTE_1207: log-only 5-7 DTE / 0.60-delta contract for disp_retrace_1h
+    # signals. Runs AFTER plan outcomes so a T1/stop is priced in the same cycle.
+    try:
+        from lib.alt_contract import run_for_ticker as _alt_run
+        _alt_run(ticker)
+    except Exception as _e:
+        log.debug("    alt contract hook failed for %s: %s", ticker, _e)
+
     # Lifecycle recompute: detect state transitions (active -> invalidated, etc.)
     # and push Discord notifications for the important ones.
     try:
