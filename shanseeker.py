@@ -212,6 +212,17 @@ def _attempt_auto_paper(setup_like, analysis, sid, ticker, client,
             rh_q = pick_by_delta(s.ticker, expiry, is_call, s.spot_price)
         except Exception as _e:
             log.debug("    RH pick failed: %s", _e)
+        # 2026-12-08 (Shan, DISP_RETRACE_1207 seat D #1): no Robinhood two-sided quote = no trade.
+        # The Yahoo fallback had no bid, so the spread gate never ran; 14/49 disp_retrace_1h trades
+        # priced that way lost -$222. Logged as a skipped decision.
+        if not rh_q or not rh_q.get("ask") or rh_q.get("bid") is None:
+            log.info("    paper: %s no Robinhood two-sided quote - skipping (no Yahoo fallback)", s.ticker)
+            log_decision(source="setup_high_conf", underlying=s.ticker,
+                          direction=s.direction,
+                          reason="no_rh_quote: no Robinhood two-sided quote (Yahoo fallback off 2026-12-08)",
+                          taken=False, setup_type=s.setup_type,
+                          confidence=s.confidence, trigger_ref=str(sid))
+            return None
         strike = rh_q["strike"] if rh_q else idea.suggested_strike
         sym = occ_symbol(s.ticker, expiry, is_call, strike)
         if rh_q:
