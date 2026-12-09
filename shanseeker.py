@@ -1260,7 +1260,7 @@ def process_ticker(snap, fire_threshold: int = FIRE_CONFIDENCE_THRESHOLD,
                         except Exception as _e:
                             log.debug("    disp plan stamp failed: %s", _e)
                         _stamp_context(sid, ticker, ev.direction, ev.spot, chart_read, analysis)
-                        # 2026-12-08 DISP_LAB_1208: log-only contract/exit lab for 1h fires
+                        # 2026-12-08 DISP_LAB_1208: log-only contract/exit lab for 1h + 15m fires
                         # (own thread, never blocks; review_1202/DISP_LAB_1208.md).
                         try:
                             from lib.disp_lab import register as _dl_register

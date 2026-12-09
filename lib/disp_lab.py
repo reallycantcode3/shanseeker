@@ -1,4 +1,5 @@
-"""DISP_LAB_1208: log-only measurement lab for disp_retrace_1h signals (Shan, 2026-12-07/08).
+"""DISP_LAB_1208: log-only measurement lab for disp_retrace_1h signals (Shan, 2026-12-07/08); disp_retrace_15m
+added 2026-12-08 night with 2 legs (itm_0d_85, itm_4d_70) + lead_c; column setup_type splits them.
 
 Built from the DISP_RETRACE_1207 expert team (Strategy Review/DISP_RETRACE_1207/<seat>/REPORT.md) and replaces
 ALT_DTE_1207 (its 5-7 DTE / 0.60 delta contract is leg `alt_6d_60` here). Plan + pass rules:
@@ -31,6 +32,10 @@ from .snapshots import connect
 log = logging.getLogger("disp_lab")
 ET = ZoneInfo("America/New_York")
 SETUP = "disp_retrace_1h"
+# 2026-12-08 night (Shan "Do 1 now"): disp_retrace_15m fires logged too, with fewer legs to keep the Robinhood
+# load small (15m fires ~4x as often as 1h). lead_c is added for every fire when the shadow contract is stamped.
+TIMEFRAMES = ("1h", "15m")
+LEGS_BY_TF = {"1h": None, "15m": ("itm_0d_85", "itm_4d_70")}   # None = all LEGS
 
 # leg -> (expiry kind, delta target, lo, hi). Seat A: high delta short hold; seat D #4: 0.35 short leg for a
 # one-time vertical check; ALT_DTE_1207: 5-7 DTE 0.60.
@@ -67,6 +72,7 @@ DDL = [
         marks_json TEXT, peak_bid REAL, peak_at REAL, last_bid REAL, last_at REAL, note TEXT,
         UNIQUE(alert_id, leg))""",
 ]
+MIGRATE = [("disp_lab_fire", "setup_type", "TEXT")]
 
 _q: "queue.Queue[tuple]" = queue.Queue()
 _thread = None
@@ -80,6 +86,11 @@ def _ensure():
         with connect() as c:
             for d in DDL:
                 c.execute(d)
+            for tbl, col, typ in MIGRATE:
+                have = {r[1] for r in c.execute(f"PRAGMA table_info({tbl})")}
+                if col not in have:
+                    c.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {typ}")
+            c.execute("UPDATE disp_lab_fire SET setup_type=? WHERE setup_type IS NULL", (SETUP,))   # rows before 15m
         _ready = True
 
 
@@ -96,12 +107,13 @@ def _sign(direction):
 def register(alert_id: int, ticker: str, ev) -> None:
     """Called from the displacement fire path right after the alert is logged. Never raises, never blocks."""
     try:
-        if getattr(ev, "timeframe", "") != "1h":
+        tf = getattr(ev, "timeframe", "")
+        if tf not in TIMEFRAMES:
             return
         _q.put(("fire", int(alert_id), ticker.upper(), {
             "zone_top": ev.zone_top, "zone_bottom": ev.zone_bottom, "fifty": ev.fifty_pct,
             "ev_stop": ev.stop, "ev_t1": ev.target_1, "body_mult": ev.body_mult, "vol_ratio": ev.disp_vol_ratio,
-            "direction": ev.direction}))
+            "direction": ev.direction, "tf": tf}))
         _start()
     except Exception as e:
         log.debug("disp_lab register failed: %s", e)
@@ -156,12 +168,13 @@ def _fire(alert_id, ticker, geo):
         if not a:
             return
         a = dict(a)
+        setup = a.get("setup_type") or f"disp_retrace_{geo.get('tf', '1h')}"
         et_day = datetime.fromtimestamp(a["fired_at"], ET).date()
         day0 = datetime(et_day.year, et_day.month, et_day.day, tzinfo=ET).timestamp()
         prev = c.execute(
             """SELECT plan_result FROM alerts_log WHERE ticker=? AND setup_type=? AND direction=?
                   AND fired_at>=? AND fired_at<? ORDER BY fired_at""",
-            (ticker, SETUP, a["direction"], day0, a["fired_at"])).fetchall()
+            (ticker, setup, a["direction"], day0, a["fired_at"])).fetchall()
     direction = a["direction"]
     s = _sign(direction)
     entry = a["entry_spot"]
@@ -169,7 +182,8 @@ def _fire(alert_id, ticker, geo):
     risk = abs(entry - plan_stop) if (entry and plan_stop) else None
     disp_ext = geo["zone_top"] if s > 0 else geo["zone_bottom"]
     row = {
-        "alert_id": alert_id, "ticker": ticker, "direction": direction, "fired_at": a["fired_at"],
+        "alert_id": alert_id, "setup_type": setup, "ticker": ticker, "direction": direction,
+        "fired_at": a["fired_at"],
         "entry_spot": entry, "plan_stop": plan_stop, "plan_t1": a.get("plan_t1"), "plan_rr": a.get("plan_rr"),
         "risk": risk, "zone_top": geo["zone_top"], "zone_bottom": geo["zone_bottom"], "fifty": geo["fifty"],
         "ev_stop": geo["ev_stop"], "ev_t1": geo["ev_t1"], "disp_ext": disp_ext,
@@ -186,7 +200,10 @@ def _fire(alert_id, ticker, geo):
     is_call = s > 0
     now = time.time()
     chains = {}
+    only = LEGS_BY_TF.get(geo.get("tf", "1h"))
     for leg, (kind, tgt, lo, hi) in LEGS.items():
+        if only is not None and leg not in only:
+            continue
         try:
             exp = _pick_expiry(ticker, is_call, kind)
             if not exp:
@@ -432,6 +449,10 @@ def summary(day: str | None = None) -> dict:
         legs = [dict(r) for r in c.execute(
             "SELECT l.* FROM disp_lab_leg l JOIN disp_lab_fire f ON f.alert_id=l.alert_id "
             "WHERE f.fired_at>=? AND f.fired_at<?", (t0, t0 + 86400))]
-    return {"fires": len(fires), "open": sum(f["status"] == "open" for f in fires),
+    by_setup = {}
+    for f in fires:
+        k = f.get("setup_type") or SETUP
+        by_setup[k] = by_setup.get(k, 0) + 1
+    return {"fires": len(fires), "by_setup": by_setup, "open": sum(f["status"] == "open" for f in fires),
             "legs_priced": sum(1 for l in legs if l["symbol"]), "legs_missing": sum(1 for l in legs if not l["symbol"]),
             "moments": sum(len(json.loads(f["touches_json"] or "{}")) for f in fires)}
