@@ -66,12 +66,13 @@ def current_iv_regime(now: Optional[datetime] = None) -> str:
     if cached and (time.time() - cached[1]) < _VIX_CACHE_TTL:
         return cached[0]
     try:
-        import yfinance as yf
-        # pull last 10 trading days so we always have ≥5 prior to compute MA
-        h = yf.Ticker("^VIX").history(period="10d", interval="1d")
-        if h is None or h.empty or len(h) < 6:
+        # 2026-12-16: InsightSentry CBOE:VIX daily bars (No-Yahoo rule; was yfinance ^VIX).
+        from .insightsentry import InsightSentryClient
+        bars = InsightSentryClient().series("CBOE:VIX", bar_type="day", bar_interval=1,
+                                           allow_fallback=False)[-10:]
+        if len(bars) < 6:
             return "NA"
-        closes = list(h["Close"])
+        closes = [b.c for b in bars]
         current = closes[-1]
         ma5 = sum(closes[-6:-1]) / 5    # 5 prior days, excluding today
         delta_pct = (current - ma5) / ma5 * 100

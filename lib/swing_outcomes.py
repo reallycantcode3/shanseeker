@@ -19,7 +19,7 @@ Grading window: 30 calendar days from first_called_date. Real swing trades
 are 1-4 weeks; 30 days is generous enough to catch slow movers without
 contaminating outcomes with regime-change noise.
 
-Source of truth for bars: yfinance daily. Best-effort — a ticker that 404s
+Source of truth for bars: InsightSentry daily (was yfinance until 2026-12-16). Best-effort — a ticker that 404s
 gets `outcome='pending'` rather than crashing the run, so the grader is
 idempotent.
 """
@@ -43,33 +43,37 @@ ET = timezone(timedelta(hours=-4))
 OBSERVATION_DAYS = 30
 
 
-def _yf_daily_bars(ticker: str, start_date: str, end_date: str):
-    """Daily OHLC bars from yfinance for the observation window.
+_IS_BARS_CACHE: dict = {}
 
-    Returns a list of {date, high, low, close} dicts in chronological order.
-    None on hard failure (yf not installed / ticker not resolvable).
+
+def _yf_daily_bars(ticker: str, start_date: str, end_date: str):
+    """Daily OHLC bars for the observation window [start_date, end_date).
+
+    2026-12-16: InsightSentry daily bars (No-Yahoo rule; was yfinance). Name kept for callers.
+    Returns a list of {date, high, low, close} dicts in chronological order, None on hard failure.
+    One fetch per ticker per process (a backfill grades many picks of the same ticker).
     """
-    try:
-        import yfinance as yf
-    except ImportError:
-        return None
-    try:
-        t = yf.Ticker(ticker)
-        hist = t.history(start=start_date, end=end_date, interval="1d", auto_adjust=False)
-        if hist is None or hist.empty:
+    from zoneinfo import ZoneInfo
+    t = ticker.upper()
+    key = (t, datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d"))   # fresh bars every ET day
+    bars = _IS_BARS_CACHE.get(key)
+    if bars is None:
+        try:
+            from .config import is_symbol
+            from .insightsentry import InsightSentryClient
+            bars = InsightSentryClient().series(is_symbol(t), bar_type="day", bar_interval=1,
+                                                allow_fallback=False)
+        except Exception as e:
+            log.debug("IS daily bars fetch failed for %s: %s", t, e)
             return None
-        out = []
-        for idx, row in hist.iterrows():
-            out.append({
-                "date": idx.strftime("%Y-%m-%d"),
-                "high": float(row["High"]),
-                "low": float(row["Low"]),
-                "close": float(row["Close"]),
-            })
-        return out
-    except Exception as e:
-        log.debug("yf bars fetch failed for %s: %s", ticker, e)
-        return None
+        _IS_BARS_CACHE.clear() if len(_IS_BARS_CACHE) > 2000 else None
+        _IS_BARS_CACHE[key] = bars
+    out = []
+    for b in bars or []:
+        d = b.t.strftime("%Y-%m-%d")
+        if start_date <= d < end_date and b.h and b.l and b.c:
+            out.append({"date": d, "high": float(b.h), "low": float(b.l), "close": float(b.c)})
+    return out or None
 
 
 def _grade_path(direction: str, entry_mid: float, t1: float, t2: float,

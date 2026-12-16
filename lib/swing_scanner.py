@@ -1060,6 +1060,13 @@ def run_swing_scan(
         annotate(picks, latest_board())
     except Exception as e:
         log.warning("[swing] etf rotation failed: %s", e)
+    # 2026-12-16 (PREREG_VEX_1215): record VEX for the picks + RV/ADV for the cached universe, stamp
+    # display-only VEX fields. NOT scored, NOT ranked. Failure must never block the save.
+    try:
+        from .vex_scan import swing_hook
+        swing_hook(picks, cache, date_str)
+    except Exception as e:
+        log.warning("[swing] vex hook failed: %s", e)
     _save_swing_watchlist(date_str, picks, report, len(universe), method=method)
 
     # Record each pick for forward edge-tracking (underlying MFE/MAE over the

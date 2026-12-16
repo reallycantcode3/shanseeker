@@ -1599,6 +1599,14 @@ def _auto_scans() -> None:
             log.info("Auto %s scan done in %.0fs", name, time.time() - t0)
         except Exception as e:
             log.warning("auto %s scan failed: %s", name, e)
+    # 2026-12-16 (PREREG_VEX_1215): nightly VEX recording 16:25-21:30 ET, after the swing scan.
+    # Display/record only. run_nightly() returns at once when done, outside the window, or after 3 attempts.
+    if 1625 <= hm < 2130:
+        try:
+            from lib.vex_scan import run_nightly
+            run_nightly(should_stop=lambda: not _running)
+        except Exception as e:
+            log.warning("vex nightly failed: %s", e)
 
 
 def main(market_hours_only: bool = True):

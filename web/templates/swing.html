@@ -139,6 +139,42 @@
 </div>
 {% endif %}
 
+{% if vex_board and (vex_board.rows or vex_board.run) %}
+<div class="panel" style="margin-bottom:14px; border-left:3px solid #a78bfa;">
+  <div style="font-weight:700; margin-bottom:6px;">
+    ◎ VEX nodes (context only) <span style="font-size:10px; padding:1px 6px; border-radius:4px; background:rgba(234,179,8,0.18); color:#eab308;">UNTESTED · PREREG_VEX_1215 · magnet test FAILED 12-16 · H2 first look 2027-04-15</span>
+    <span class="muted" style="font-size:11px; font-weight:400;">— {{ vex_board.date or 'no board yet' }} ·
+      biggest 7–45 DTE vanna bands 0.5–2σ from spot (Bullflow netvex) · size = dealer $ on a normal IV move as % of daily $ volume ·
+      dealer sign is an assumption (ETFs C−P, stocks −(C+P)). Context only: not in the score, not a target.</span>
+  </div>
+  {% if vex_board.run %}{% set r = vex_board.run %}
+  <div class="muted" style="font-size:11px; margin-bottom:6px;">
+    Last run {{ r.date_str }} {{ r.tier }}: {{ r.n_ok or 0 }} ok · {{ r.n_empty or 0 }} empty · {{ r.n_err or 0 }} err · {{ r.n_429 or 0 }}×429 ·
+    {{ r.secs or '?' }}s{% if r.aborted %} · <span class="bear">aborted ({{ r.aborted }})</span>{% elif not r.finished_at %} · running/unfinished{% endif %}
+  </div>
+  {% endif %}
+  {% if vex_board.rows %}
+  <table class="rot-table" style="width:100%; font-size:12px; border-collapse:collapse;">
+    <tr class="muted" style="text-align:left;"><th>#</th><th>Ticker</th><th>Spot</th><th>Node</th><th>σ away</th><th>Share</th><th>Size %ADV</th><th>VP %ADV</th><th>Nights</th><th>Prev #</th></tr>
+    {% for r in vex_board.rows %}
+    <tr>
+      <td>{{ r.node_rank }}</td>
+      <td><a href="/ticker/{{ r.ticker }}" class="swing-ticker">{{ r.ticker }}</a>{% if not r.in_universe %} <span class="muted">(wide)</span>{% endif %}</td>
+      <td>${{ "%.2f"|format(r.spot or 0) }}</td>
+      <td>${{ "%.2f"|format(r.node_strike or 0) }}</td>
+      <td class="{{ 'bull' if (r.node_sigma or 0) > 0 else 'bear' }}">{{ "%+.2f"|format(r.node_sigma or 0) }}</td>
+      <td>{{ "%.0f"|format((r.node_share or 0) * 100) }}%</td>
+      <td>{{ "%.2f"|format((r.node_np or 0) * 100) }}%</td>
+      <td>{% if r.vp is not none %}{{ "%+.2f"|format(r.vp * 100) }}%{% else %}—{% endif %}</td>
+      <td>{{ r.nights }}</td>
+      <td>{{ r.prev_rank or '—' }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if coiling %}
 <div class="panel" style="margin-bottom:14px; border-left:3px solid #e0a52b;">
   <div style="font-weight:700; margin-bottom:8px;">
@@ -311,6 +347,12 @@
           {% if p.etf_align == 'with' %}🌊 {{ p.sector_etf }} with
           {% elif p.etf_align == 'against' %}🌊 {{ p.sector_etf }} against
           {% else %}🌊 {{ p.sector_etf }} mixed{% endif %}
+        </span>
+      {% endif %}
+      {% if p.vex_date %}
+        <span class="confl-pill" style="border-color:#a78bfa;"
+              title="VEX ({{ p.vex_date }}, UNTESTED, display only, not in the score). {% if p.vex_node_strike %}Biggest vanna band ${{ '%.2f'|format(p.vex_node_strike) }} ({{ '%+.2f'|format(p.vex_node_sigma or 0) }}σ). {% endif %}{% if p.vex_vp is not none %}Vanna pressure {{ '%+.2f'|format(p.vex_vp * 100) }}% of daily $ volume per normal IV move (sign = assumption). {% endif %}Pick side vs prereg node: {{ p.vex_side or 'n/a' }}.">
+          ◎ {% if p.vex_node_strike %}VEX ${{ '%.0f'|format(p.vex_node_strike) }} ({{ '%+.1f'|format(p.vex_node_sigma or 0) }}σ){% else %}VEX no node{% endif %}{% if p.vex_node_between %} · inside path{% endif %}
         </span>
       {% endif %}
       {% if p.drift_pct is not none %}

@@ -1388,6 +1388,27 @@ def api_alerts_set_user_state(alert_id):
     return jsonify({"status": "ok", "alert_id": alert_id, "user_state": state, "price": price})
 
 
+@app.route("/api/vex/board")
+def api_vex_board():
+    """PREREG_VEX_1215 node board (display only, UNTESTED)."""
+    from lib import vex_scan as _vs
+    n = min(int(request.args.get("n", 50)), 500)
+    return jsonify(_finite_json(_vs.latest_board(n)))
+
+
+@app.route("/api/vex/ticker/<ticker>")
+def api_vex_ticker(ticker):
+    from lib import vex_scan as _vs
+    days = min(int(request.args.get("days", 30)), 400)
+    return jsonify(_finite_json({"ticker": ticker.upper(), "rows": _vs.ticker_history(ticker, days)}))
+
+
+@app.route("/api/vex/status")
+def api_vex_status():
+    from lib import vex_scan as _vs
+    return jsonify(_finite_json({"runs": _vs.runs(5)}))
+
+
 @app.route("/api/netvex/<ticker>")
 def api_netvex(ticker):
     """Test endpoint for /netvex schema verification.
@@ -1926,9 +1947,21 @@ def swing_page():
         log.warning("etf rotation board failed: %s", e)
         rotation = {"date": None, "rows": []}
 
+    # 2026-12-16 (PREREG_VEX_1215): VEX node board + per-card VEX pill. UNTESTED, display only.
+    try:
+        from lib import vex_scan as _vs
+        vex_board = _vs.latest_board(25)
+        if segments:
+            for k in ("new", "still_active", "stale"):
+                _vs.annotate_display(segments.get(k) or [], (report or {}).get("date_str"))
+    except Exception as e:
+        log.warning("vex board failed: %s", e)
+        vex_board = {"date": None, "rows": [], "run": None}
+
     return render_template(
         "swing.html",
         rotation=rotation,
+        vex_board=vex_board,
         scan=report,
         scan_state=dict(_SWING_SCAN_STATE),
         sector_dist=sector_dist,

@@ -32,6 +32,8 @@ _YF_INTERVAL = {
 # Module flag flipped True the first time we fall back, so the UI can warn that
 # data is coming from the backup source.
 USING_YF_FALLBACK = False
+# 2026-12-16: bare tickers whose bars were served by the yfinance backup this process (No-Yahoo audits).
+YF_SERVED: set = set()
 # When InsightSentry reports quota_exceeded it also returns the reset epoch.
 # We cache it here so fallback-eligible calls skip InsightSentry entirely until
 # then — no point burning a 2s retry on every call for a hard quota cap.
@@ -92,7 +94,8 @@ class InsightSentryClient:
         return r.json()
 
     def series(self, symbol: str, bar_type: str = "minute",
-               bar_interval: int = 5, extended: bool = False) -> list[Bar]:
+               bar_interval: int = 5, extended: bool = False,
+               allow_fallback: bool = True) -> list[Bar]:
         """Intraday bars. bar_type: minute, hour, day, week. extended for pre/post market.
 
         For analysis bar types (day/week/hour) we fall back to yfinance when
@@ -100,7 +103,7 @@ class InsightSentryClient:
         This keeps the swing scanner, charts, and daily TA alive on the free
         backup feed. Minute/second bars re-raise (the live collector must know).
         """
-        fallback_ok = (bar_type, bar_interval) in _YF_INTERVAL
+        fallback_ok = allow_fallback and (bar_type, bar_interval) in _YF_INTERVAL
         # Quota is hard-capped until a known reset — skip InsightSentry entirely
         # for fallback-eligible bars instead of failing once per call.
         if fallback_ok and quota_blocked():
@@ -117,13 +120,13 @@ class InsightSentryClient:
             if bars:
                 return bars
             # Empty payload — treat like a failure for fallback-eligible types.
-            if (bar_type, bar_interval) in _YF_INTERVAL:
+            if fallback_ok:
                 fb = self._yf_series(symbol, bar_type, bar_interval)
                 if fb:
                     return fb
             return bars
         except Exception as e:
-            if (bar_type, bar_interval) in _YF_INTERVAL:
+            if fallback_ok:
                 fb = self._yf_series(symbol, bar_type, bar_interval, reason=str(e)[:120])
                 if fb:
                     return fb
@@ -166,6 +169,8 @@ class InsightSentryClient:
             except (KeyError, ValueError, TypeError):
                 continue
         out.sort(key=lambda b: b.t)
+        if out:
+            YF_SERVED.add(yf_sym)
         if out and not USING_YF_FALLBACK:
             USING_YF_FALLBACK = True
             log.warning("[yf-fallback] InsightSentry unavailable (%s) — serving "
