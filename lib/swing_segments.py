@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -79,15 +80,15 @@ def _prior_call_dates_by_key() -> dict[tuple, list[str]]:
 
 
 def _yf_current_spot(ticker: str) -> Optional[float]:
-    """Best-effort current spot from yfinance daily close. Returns None on
-    any failure — caller decides if absence makes a pick STILL or STALE."""
+    """Best-effort current spot. Returns None on any failure — caller decides if
+    absence makes a pick STILL or STALE.
+    2026-12-15: was yfinance, which started returning NaN (cards showed 'drift +nan%');
+    Yahoo is off-limits anyway. Now InsightSentry via lib.live_quote. Name kept for callers."""
     try:
-        import yfinance as yf
-        t = yf.Ticker(ticker)
-        h = t.history(period="2d", interval="1d")
-        if h is None or h.empty:
-            return None
-        return float(h["Close"].iloc[-1])
+        from .live_quote import get_live_quote
+        q = get_live_quote(ticker)
+        px = float(q.price) if q and q.price is not None else None
+        return px if px is not None and math.isfinite(px) and px > 0 else None
     except Exception as e:
         log.debug("spot fetch failed for %s: %s", ticker, e)
         return None
@@ -183,7 +184,16 @@ def segment_scan(report: dict) -> dict:
     still_b: list[dict] = []
     stale_b: list[dict] = []
 
+    from types import SimpleNamespace
+    from .swing_setups import levels_sane
     for p in report["picks"]:
+        # 2026-12-15: hide stored picks with untradeable levels (scans before the
+        # detect_swing_setups filter, e.g. NOW disp_coil_w with targets below $0).
+        if p.get("setup") and not levels_sane(SimpleNamespace(
+                direction=p.get("direction"), entry_zone_low=p.get("entry_low"),
+                entry_zone_high=p.get("entry_high"), target_1=p.get("target_1"),
+                target_2=p.get("target_2"), stop=p.get("stop"))):
+            continue
         key = (p.get("ticker"), p.get("setup"), p.get("direction"))
         prior_dates = prior_map.get(key, [])
         current = spot_map.get(p.get("ticker"))

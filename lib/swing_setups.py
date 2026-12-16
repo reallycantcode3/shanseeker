@@ -18,6 +18,7 @@ Each detector returns a SwingSetup with:
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -627,9 +628,36 @@ def detect_swing_setups(dc: DailyChart,
                 setups.append(s)
         except Exception:
             pass
+    # 2026-12-15: drop setups whose levels can't be traded (TWLO/NOW weekly coil had
+    # targets below $0 and a 60-98% stop; QQQ gamma squeeze had T1 inside the entry
+    # zone, R:R 0). 8 of 164 graded calls failed this, none ever resolved.
+    setups = [s for s in setups if levels_sane(s)]
     # Sort by confidence
     setups.sort(key=lambda x: -x.confidence)
     return setups
+
+
+MAX_STOP_PCT = 0.20   # stop more than 20% from the entry midpoint = not a swing trade
+
+
+def levels_sane(s: "SwingSetup") -> bool:
+    """True when entry/targets/stop are finite, positive and on the right sides:
+    bullish stop < entry zone < T1 <= T2, bearish mirrored, stop within MAX_STOP_PCT."""
+    vals = (s.entry_zone_low, s.entry_zone_high, s.target_1, s.stop)
+    if any(v is None or not math.isfinite(v) or v <= 0 for v in vals):
+        return False
+    t2 = s.target_2
+    if t2 is not None and (not math.isfinite(t2) or t2 <= 0):
+        return False
+    lo, hi = s.entry_zone_low, s.entry_zone_high
+    mid = (lo + hi) / 2
+    if s.direction == "bullish":
+        ok = s.stop < lo and s.target_1 > hi and (t2 is None or t2 >= s.target_1)
+    elif s.direction == "bearish":
+        ok = s.stop > hi and s.target_1 < lo and (t2 is None or t2 <= s.target_1)
+    else:
+        return False
+    return ok and abs(mid - s.stop) / mid <= MAX_STOP_PCT
 
 
 @dataclass

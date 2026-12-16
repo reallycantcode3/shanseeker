@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -1839,6 +1840,14 @@ def _coiling_at_displacement(report) -> list:
             st = s.get("type", "")
             if not st.startswith("disp_coil_"):
                 continue
+            # 2026-12-15: skip coils with untradeable levels (TWLO/NOW/RDDT/AI: targets < $0)
+            from types import SimpleNamespace
+            from lib.swing_setups import levels_sane
+            if not levels_sane(SimpleNamespace(
+                    direction=s.get("direction"), entry_zone_low=s.get("entry_low"),
+                    entry_zone_high=s.get("entry_high"), target_1=s.get("target_1"),
+                    target_2=s.get("target_2"), stop=s.get("stop"))):
+                continue
             out.append({
                 "ticker": cand.get("ticker"),
                 "setup": st,
@@ -2343,13 +2352,30 @@ def api_swing_chart(ticker):
     except Exception:
         confluence_overlay = None
 
-    return jsonify({
+    # 2026-12-15: NaN is not valid JSON; one NaN (e.g. an empty anchored VWAP) broke
+    # every card's chart ("Unexpected token 'N'"). NaN/inf -> null, drop bad bars.
+    candles = [c for c in candles
+               if all(isinstance(c[k], (int, float)) and math.isfinite(c[k])
+                      for k in ("open", "high", "low", "close"))]
+    ema_line = [p for p in ema_line if math.isfinite(p["value"])]
+    return jsonify(_finite_json({
         "ticker": ticker,
         "candles": candles,
         "ema21": ema_line,
         "levels": levels,
         "confluence": confluence_overlay,
-    })
+    }))
+
+
+def _finite_json(o):
+    """Copy of o with every NaN/inf float replaced by None (JSON-safe)."""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: _finite_json(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_finite_json(v) for v in o]
+    return o
 
 
 @app.route("/api/swing/ticker/<ticker>")
