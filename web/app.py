@@ -1915,8 +1915,20 @@ def swing_page():
         managed_alerts = []
     managed_trades = open_managed_trades()
 
+    # 2026-12-15: sector ETF rotation strip + each card's sector tide (display only).
+    try:
+        from lib.etf_rotation import latest_board, annotate
+        rotation = latest_board()
+        if segments:
+            for k in ("new", "still_active", "stale"):
+                annotate(segments.get(k) or [], rotation)
+    except Exception as e:
+        log.warning("etf rotation board failed: %s", e)
+        rotation = {"date": None, "rows": []}
+
     return render_template(
         "swing.html",
+        rotation=rotation,
         scan=report,
         scan_state=dict(_SWING_SCAN_STATE),
         sector_dist=sector_dist,

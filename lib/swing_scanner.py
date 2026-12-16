@@ -1052,6 +1052,14 @@ def run_swing_scan(
                 "n_candidates": len(candidates), "report": report,
                 "error": "no_data", "kept_prior": prior.get("date_str"),
             }
+    # 2026-12-15: sector ETF rotation board + each pick's sector tide (display/record only,
+    # not scored). Failure here must never block the scan save.
+    try:
+        from .etf_rotation import compute_and_store, annotate, latest_board
+        compute_and_store()
+        annotate(picks, latest_board())
+    except Exception as e:
+        log.warning("[swing] etf rotation failed: %s", e)
     _save_swing_watchlist(date_str, picks, report, len(universe), method=method)
 
     # Record each pick for forward edge-tracking (underlying MFE/MAE over the
