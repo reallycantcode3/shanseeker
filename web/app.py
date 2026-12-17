@@ -966,6 +966,23 @@ def today_page():
     )
 
 
+@app.route("/trend")
+def trend_page():
+    """Level x block trend-day read (PREREG_TREND_1217). Watch only."""
+    return render_template("trend.html")
+
+
+@app.route("/api/trend")
+def api_trend():
+    """Live read per ticker (IS bars cached 55 s) + recorded checkpoints. No George call here: the recorder polls."""
+    from lib import trend_read
+    try:
+        return jsonify(_finite_json(trend_read.live_board()))
+    except Exception as e:
+        log.warning("trend board failed: %s", e)
+        return jsonify({"error": str(e)[:200]})
+
+
 @app.route("/moc")
 def moc_page():
     """SPX MOC calculator: what is known about the close, with tested hit rates. No orders, no alerts."""

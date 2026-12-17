@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Trend read — ShanSeeker{% endblock %}
+{% block content %}
+<style>
+  .tr-badge { display:inline-block; padding:2px 9px; border-radius:6px; font-size:12px; font-weight:700; letter-spacing:.3px; }
+  .tr-AGREE { background:rgba(224,120,60,.14); color:#e0783c; border:1px solid rgba(224,120,60,.45); }
+  .tr-NONE { background:#262b36; color:#8593a8; }
+  .tr-up { color:#3fbd7f; font-weight:700; } .tr-dn { color:#e06a5a; font-weight:700; }
+  .tr-row { padding:8px 4px; border-bottom:1px solid #2a3142; }
+  .tr-line1 { display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:14px; }
+  .tr-line2 { font-size:12px; color:#8593a8; margin-top:3px; }
+  .tr-head { background:rgba(224,120,60,.08); border:1px solid rgba(224,120,60,.35); border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:13px; }
+  .tr-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .tr-table th { text-align:left; color:#8593a8; font-weight:600; padding:4px 6px; border-bottom:1px solid #2a3142; }
+  .tr-table td { padding:4px 6px; border-bottom:1px solid #1f2533; }
+</style>
+<div class="panel">
+  <div style="font-weight:700; font-size:18px;">Level × block read
+    <span class="muted" style="font-size:12px; font-weight:400;">watch only · PREREG_TREND_1217 · one look at 40 sessions</span>
+  </div>
+  <div class="muted" style="font-size:11px; margin:4px 0 10px;">
+    Level = 15-min opening range (09:30–09:44). Blocks = SPX 0DTE George Block Sniper prints (SPY/QQQ: Bullflow alerts), side by contract type.
+    LEVEL AGREES = price outside the range on the same side as the block money (1.5× and ≥ $1M SPX / $0.5M SPY·QQQ).
+    Frozen reads at 10:00 and 10:30, graded at the close: trend day = range ≥ 1.2× 20-day average and close in the top/bottom 20%.
+    Untested: not a trade signal.
+  </div>
+  <div id="tr-head"></div>
+  <div style="font-weight:700; margin:6px 0;">Now <span class="muted" id="tr-asof" style="font-weight:400; font-size:12px;"></span></div>
+  <div id="tr-live"></div>
+  <div style="font-weight:700; margin:14px 0 6px;">Today's frozen reads</div>
+  <div id="tr-reads" class="muted">—</div>
+  <div style="font-weight:700; margin:14px 0 6px;">Graded 10:00 reads</div>
+  <div id="tr-hist" class="muted">—</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const fm = v => v == null ? '—' : '$' + (v / 1e6).toFixed(1) + 'M';
+const px = v => v == null ? '—' : Number(v).toLocaleString(undefined, {maximumFractionDigits: 2});
+function sideTxt(s) { return s === 'UP' ? '<span class="tr-up">CALLS</span>' : s === 'DOWN' ? '<span class="tr-dn">PUTS</span>' : '<span class="muted">—</span>'; }
+function row(r, label) {
+  const agree = r.call === 'UP' || r.call === 'DOWN';
+  const side = r.call === 'UP' ? (r.calls || (r.detail || {}).calls) : r.call === 'DOWN' ? (r.puts || (r.detail || {}).puts) : null;
+  const other = r.call === 'UP' ? (r.puts || (r.detail || {}).puts) : r.call === 'DOWN' ? (r.calls || (r.detail || {}).calls) : null;
+  const lvl = r.level_side === 'UP' ? 'above ' + px(r.or_hi) : r.level_side === 'DOWN' ? 'below ' + px(r.or_lo) : 'inside ' + px(r.or_lo) + '–' + px(r.or_hi);
+  let l2 = 'calls ' + fm(r.call_notional) + ' · puts ' + fm(r.put_notional) + ' · flow ' + (r.flow_side || 'NONE');
+  if (side) {
+    const rd = side.reads || {};
+    l2 = 'blocks on this side: ' + side.n + ', ' + fm(side.notional) + ' · bought ' + (rd.bought || 0) + ' · sold ' + (rd.sold || 0) +
+         ' · unread ' + (rd.unread || 0) + (side.ask_lots ? ' · lots ' + side.ask_lots + ' at the ask / ' + side.bid_lots + ' at the bid / ' + side.mid_lots + ' between' : '') +
+         ' · heaviest block strike ' + px(side.heaviest_strike) + (other ? ' · other side ' + fm(other.notional) : '');
+  }
+  const g = r.trend_day ? ' · <b>day: ' + r.trend_day + '</b>' + (r.hit == null ? '' : r.hit ? ' <span class="tr-up">hit</span>' : ' <span class="tr-dn">miss</span>') : '';
+  const cov = r.coverage_ok === 0 ? ' <span class="muted">(block coverage partial, not counted)</span>' : '';
+  return '<div class="tr-row"><div class="tr-line1"><span class="muted" style="min-width:42px;">' + (label || '') + '</span><b style="min-width:38px;">' + r.ticker + '</b>' +
+    '<span class="tr-badge ' + (agree ? 'tr-AGREE' : 'tr-NONE') + '">' + (agree ? 'LEVEL AGREES' : 'NO READ') + '</span>' + (agree ? sideTxt(r.call) : '') +
+    '<span>' + px(r.spot) + ' · ' + lvl + '</span>' + g + cov + '</div><div class="tr-line2">' + l2 + '</div></div>';
+}
+async function load() {
+  try {
+    const d = await (await fetch('/api/trend')).json();
+    if (d.error) { $('tr-live').textContent = d.error; return; }
+    $('tr-asof').textContent = d.date + ' · bars to ' + ((d.live[0] || {}).as_of || '—') + ' ET · last block poll ' + (d.last_poll || 'never');
+    const big = (d.big_blocks || [])[0];
+    $('tr-head').innerHTML = big ? '<div class="tr-head"><b style="color:#e0783c;">Heads-up</b> biggest SPX block today: ' + (big.side === 'C' ? 'CALLS ' : 'PUTS ') + px(big.strike) +
+      ' · ' + fm(big.notional) + ' at ' + new Date(big.recorded_at).toLocaleTimeString('en-US', {timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit'}) +
+      ' ET · side ' + (big.side_read || 'unread') + '</div>' : '';
+    $('tr-live').innerHTML = d.live.map(r => r.error ? '<div class="tr-row muted">' + r.ticker + ': ' + r.error + '</div>' : row(r, d.now)).join('');
+    $('tr-reads').innerHTML = d.reads.length ? d.reads.map(r => row(r, r.checkpoint)).join('') : 'No frozen read yet (first at 10:00 ET).';
+    const h = d.history || [];
+    $('tr-hist').innerHTML = h.length ? '<table class="tr-table"><tr><th>Date</th><th>Ticker</th><th>Call</th><th>Level</th><th>Flow</th><th>Day</th><th>Hit</th><th>Follow</th><th>Counted</th></tr>' +
+      h.map(r => '<tr><td>' + r.date_str + '</td><td>' + r.ticker + '</td><td>' + r.call + '</td><td>' + r.level_side + '</td><td>' + r.flow_side + '</td><td>' + (r.trend_day || 'ungraded') +
+      '</td><td>' + (r.hit == null ? '—' : r.hit ? '✓' : '✗') + '</td><td>' + (r.follow == null ? '—' : r.follow ? '✓' : '✗') + '</td><td>' + (r.coverage_ok ? 'yes' : 'no') + '</td></tr>').join('') + '</table>'
+      : 'Nothing graded yet.';
+  } catch (e) { $('tr-live').textContent = 'load failed: ' + e; }
+}
+load(); setInterval(load, 60000);
+</script>
+{% endblock %}

@@ -1561,6 +1561,14 @@ def _position_mgmt_loop():
         time.sleep(MGMT_INTERVAL_SEC)
 
 
+def _trend_read_loop():
+    try:
+        from lib.trend_read import run_loop
+        run_loop(should_stop=lambda: not _running)
+    except Exception as e:
+        log.warning("trend read loop stopped: %s", e)
+
+
 _AUTO_SCAN_DONE: dict[str, str] = {}
 
 
@@ -1624,6 +1632,9 @@ def main(market_hours_only: bool = True):
     import threading
     threading.Thread(target=_position_mgmt_loop, name="paper-mgmt",
                      daemon=True).start()
+    # 2026-12-17 (PREREG_TREND_1217): level x block trend-day recorder. Watch only; own thread so a
+    # George/InsightSentry stall never blocks the collector loop.
+    threading.Thread(target=_trend_read_loop, name="trend-read", daemon=True).start()
     # A1: no candidate survives a restart.
     try:
         from lib.snapshots import drop_all_watching_candidates
