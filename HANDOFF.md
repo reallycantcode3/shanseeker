@@ -906,3 +906,16 @@ philosophy (singles preferred; runners run past T2).
 
 ### 2026-05-26 → 27 (foundational)
 - Swing scanner end-to-end, premarket 0-1 DTE GEX filter, edge_loop (edge_report + signal_tracker + edge_gate), alerts_log incident recovery (rebuilt from 33k snapshots), Vanna netvex unblocked, ops hardening, Claude synthesis layer, sound alerts, WAL mode.
+
+## SPX MOC calculator (added 2026-12-01)
+- Page `/moc`, JSON `/api/moc`, paste-in `/api/moc/imbalance` (POST JSON). Module `lib/moc.py`, tables `lib/moc_stats.json`
+  (tested rules + buckets) and `lib/moc_letf.json` (S&P leveraged fund sizes, refresh monthly), tests `tests/test_moc.py` (16).
+- Collector: `_moc.maybe_poll(client)` runs before every universe ticker. 15:30-16:00 ET it polls SPX first every 15 s
+  (Bullflow netgex as SPXW, InsightSentry prior close, Robinhood at-the-money XSP quotes, the public imbalance post from
+  15:50:20), the universe slows from 3 s to 4 s per ticker (19 netgex calls/min, limit 25), vanna refresh waits.
+  One more poll 16:05-16:20 records the official close. It never raises into the collector. Needs a collector restart to take effect.
+- Storage: `moc_ticks`, `moc_imbalance` in snapshots.db, created by `lib/moc.py` itself (no migration). SPX is NOT added
+  to the universe and nothing is written to `snapshots` for it.
+- Web side reads the DB and the two JSON tables only: no vendor call in Flask.
+- It explains and never decides: no fire path, no alert, no order. Labels (PASS / LEAD / EXPLORATORY / NO EVIDENCE) come
+  from `Strategy Review/MOC_1201` (`PREREG.md`, `RESULTS.md`); rebuild the stats with `export_stats.py` there.

@@ -44,3 +44,10 @@ A pass is a proposal to Shan, never an automatic change. Fewer fires than the lo
 Known limits: one 20-s quote is not a fill; RH quotes after a 429 back-off are missed (moment stamped late or not at
 all); a collector restart loses no fires already in the table (resume on start) but a fire inside the restart gap is
 missed; legs on thin names can be wide (spread_pct recorded).
+
+## Amendment 2026-12-08 23:45 ET: disp_retrace_15m added (Shan "Do 1 now")
+After the Grok/Gemini review (Strategy Review/SHANSEEKER_PROFIT_1208/REPORT.md). Commit 0cdc73c, collector restarted 23:44.
+- Every disp_retrace_15m fire is logged the same way (geometry, filters, moments, stock path), column `setup_type`.
+- Legs for 15m: itm_0d_85, itm_4d_70, plus lead_c (fewer legs: 15m fires ~4x as often; Robinhood load).
+- fire_nth / prev_fire_state count the same setup only (15m and 1h separately).
+- Pass rules above apply per setup, graded separately; candidates 3/5/9 (alt_6d_60, runner, vertical) are 1h only.

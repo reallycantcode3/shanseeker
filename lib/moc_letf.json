@@ -1,42 +1,42 @@
 {
- "asof": "2026-12-01",
+ "asof": "2026-12-24",
  "source": "refresh_letf.py: ProShares NAV files + Direxion holdings x last price",
  "index": "S&P 500",
  "funds": [
   {
    "ticker": "SSO",
    "lev": 2,
-   "aum_usd_m": 6533
+   "aum_usd_m": 6836
   },
   {
    "ticker": "SPXL",
    "lev": 3,
-   "aum_usd_m": 6132
+   "aum_usd_m": 6756
   },
   {
    "ticker": "UPRO",
    "lev": 3,
-   "aum_usd_m": 4780
+   "aum_usd_m": 5081
   },
   {
    "ticker": "SH",
    "lev": -1,
-   "aum_usd_m": 930
+   "aum_usd_m": 959
   },
   {
    "ticker": "SDS",
    "lev": -2,
-   "aum_usd_m": 399
+   "aum_usd_m": 347
   },
   {
    "ticker": "SPXU",
    "lev": -3,
-   "aum_usd_m": 308
+   "aum_usd_m": 322
   },
   {
    "ticker": "SPXS",
    "lev": -3,
-   "aum_usd_m": 240
+   "aum_usd_m": 249
   }
  ]
 }
